@@ -134,6 +134,20 @@ async def test_candle_provider_maps_supported_intervals(
     assert client.calls[0]["interval"] == expected
 
 
+async def test_monthly_history_only_requests_binance_supported_timestamps() -> None:
+    start = datetime(1933, 10, 1, tzinfo=UTC)
+    epoch = datetime(1970, 1, 1, tzinfo=UTC)
+    end = datetime(2017, 1, 1, tzinfo=UTC)
+    client = FakeKlineClient([])
+    provider = BinanceSpotCandleProvider(cast(BinanceSpotRestClient, client))
+
+    assert await provider.fetch_candles(BTC, "1mo", "1mo", start, epoch, 1000) == []
+    assert not client.calls
+    assert await provider.fetch_candles(BTC, "1mo", "1mo", start, end, 1000) == []
+    assert client.calls[0]["start_time"] == 0
+    assert client.calls[0]["end_time"] == int(end.timestamp() * 1000) - 1
+
+
 async def test_candle_provider_derives_monthly_close_time_by_calendar_month() -> None:
     open_time = datetime(2026, 2, 1, tzinfo=UTC)
     close_time = datetime(2026, 3, 1, tzinfo=UTC) - timedelta(milliseconds=1)
