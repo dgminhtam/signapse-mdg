@@ -14,7 +14,7 @@ from app.domain.candles import Candle
 from app.domain.errors import ProviderUnavailableError
 from app.domain.quotes import ProviderQuoteBatch
 from app.domain.symbols import SupportedSymbol
-from app.domain.timeframes import Timeframe, candle_close_time, get_timeframe
+from app.domain.timeframes import EPOCH, Timeframe, candle_close_time, get_timeframe
 from app.providers.normalization import parse_decimal
 
 logger = logging.getLogger(__name__)
@@ -180,7 +180,10 @@ class BinanceSpotCandleProvider:
             )
             log_failure(logger, "binance_interval_not_configured", error)
             raise error
-        start_ms = _to_milliseconds(start)
+        # Binance accepts only unsigned Unix timestamps, even for empty history pages.
+        if end <= EPOCH:
+            return []
+        start_ms = _to_milliseconds(max(start, EPOCH))
         end_ms = _to_milliseconds(end) - 1
         try:
             async with self._client_lock:
