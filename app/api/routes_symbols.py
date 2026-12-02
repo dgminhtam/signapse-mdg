@@ -1,15 +1,17 @@
 from typing import Annotated
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, ConfigDict, Field
 from pydantic.alias_generators import to_camel
 from pydantic.json_schema import SkipJsonSchema
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.mt5_dependency import get_mt5_provider
 from app.api.openapi import DATABASE_UNAVAILABLE_RESPONSE
 from app.db.repositories import PostgresSymbolRepository
 from app.db.session import get_db_session
 from app.domain.symbols import SymbolRepository
+from app.providers.mt5 import PROVIDER as MT5_PROVIDER
 from app.services.symbols import SymbolService
 
 router = APIRouter(prefix="/v1", tags=["symbols"])
@@ -38,6 +40,11 @@ class SymbolResponse(BaseModel):
     provider_symbol: str = Field(description="Instrument identifier used by the Default Provider.")
     enabled: bool = Field(
         description="Whether the registry symbol is enabled; this endpoint lists enabled symbols."
+    )
+    tick_size: str | SkipJsonSchema[None] = Field(
+        default=None,
+        description="Positive trading price increment from the default provider and instrument. "
+        "Omitted when unavailable.",
     )
     price_display_decimals: int = Field(
         description="Number of decimal places for public prices, including trailing zeroes.",
@@ -109,9 +116,21 @@ def get_symbol_service(
     },
 )
 async def list_supported_symbols(
+    request: Request,
     service: Annotated[SymbolService, Depends(get_symbol_service)],
 ) -> SymbolListResponse:
     symbols = await service.list_supported_symbols()
+    mt5 = get_mt5_provider(request)
+    binance = getattr(request.app.state, "binance_tick_sizes", None)
+    tick_sizes: dict[str, str] = {}
+    for symbol in symbols:
+        step = None
+        if symbol.provider == MT5_PROVIDER and mt5 is not None:
+            step = mt5.tick_size(symbol.provider_symbol)
+        elif symbol.provider == "BINANCE_SPOT" and binance is not None:
+            step = await binance.get(symbol.provider_symbol)
+        if step is not None:
+            tick_sizes[symbol.symbol] = format(step, "f")
     return SymbolListResponse(
         symbols=[
             SymbolResponse(
@@ -121,6 +140,7 @@ async def list_supported_symbols(
                 provider_symbol=symbol.provider_symbol,
                 enabled=symbol.enabled,
                 price_display_decimals=symbol.price_display_decimals,
+                tick_size=tick_sizes.get(symbol.symbol),
                 provider_mappings=(
                     [
                         ProviderMappingResponse(

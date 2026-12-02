@@ -244,6 +244,8 @@ Response:
 }
 ```
 
+The optional `tickSize` is a positive decimal string from the listed default provider and instrument. MT5 supplies it on connection and Binance supplies its PRICE_FILTER. Missing metadata omits the field.
+
 `priceDisplayDecimals` is required per persisted symbol and controls public price serialization.
 MDG rounds with decimal `ROUND_HALF_UP` and pads to exactly that many fractional digits for latest
 quotes, historical prices, candle OHLC, and WebSocket quote prices. Provider normalization,

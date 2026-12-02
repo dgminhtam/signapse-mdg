@@ -1,6 +1,8 @@
 from collections.abc import AsyncIterator
+from unittest.mock import Mock
 
 import pytest
+from binance_sdk_spot.rest_api.models import ExchangeInfoResponse
 from httpx import ASGITransport, AsyncClient
 
 from app.api.routes_symbols import get_symbol_service
@@ -8,6 +10,7 @@ from app.core.config import Settings, get_settings
 from app.domain.errors import DatabaseUnavailableError
 from app.domain.symbols import SupportedSymbol
 from app.main import app
+from app.providers.binance_spot import BinanceTickSizes
 
 
 class StubSymbolService:
@@ -112,6 +115,40 @@ async def test_symbols_serializes_camel_case_fields_in_service_order(
             },
         ]
     }
+
+
+async def test_default_binance_tick_uses_exchange_filter_and_caches_by_instrument(
+    client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sdk = Mock()
+    response = ExchangeInfoResponse.from_dict(
+        {
+            "symbols": [
+                {
+                    "symbol": "BTCUSDT",
+                    "filters": [{"filterType": "PRICE_FILTER", "tickSize": "0.00500000"}],
+                }
+            ]
+        }
+    )
+    sdk.exchange_info.return_value.data.return_value = response
+    monkeypatch.setattr(
+        "app.providers.binance_spot._build_binance_spot_rest_client", lambda *_: sdk
+    )
+    monkeypatch.setattr(
+        app.state, "binance_tick_sizes", BinanceTickSizes("unused", 1), raising=False
+    )
+    app.dependency_overrides[get_symbol_service] = lambda: StubSymbolService(
+        [
+            SupportedSymbol("BTC/USDT", "CRYPTO", "BINANCE_SPOT", "BTCUSDT", True, 2),
+            SupportedSymbol("ETH/USDT", "CRYPTO", "BINANCE_SPOT", "ETHUSDT", True, 2),
+        ]
+    )
+    for _ in range(2):
+        rows = (await client.get("/v1/symbols")).json()["symbols"]
+        assert rows[0]["tickSize"] == "0.00500000"
+        assert "tickSize" not in rows[1]
+    assert sdk.exchange_info.call_count == 2
 
 
 async def test_symbols_returns_empty_list(client: AsyncClient) -> None:
