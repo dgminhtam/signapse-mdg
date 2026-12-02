@@ -97,6 +97,7 @@ async def test_tcp_ingests_without_subscriber_rejects_bad_auth_and_replay(
             "serverTime": int(to_broker_wall(now).timestamp()),
             "utcTime": int(now.timestamp()),
             "symbols": ["XAUUSD"],
+            "tickSizes": {"XAUUSD": "0.005"},
         }
         writer.write(b"HELLO " + b"a" * 64 + b"\n" + json.dumps(hello).encode() + b"\n")
         tick = {
@@ -115,6 +116,7 @@ async def test_tcp_ingests_without_subscriber_rejects_bad_auth_and_replay(
         writer.write(payload[15:])
         await writer.drain()
         event = await asyncio.wait_for(provider.events.get(), 1)
+        assert provider.tick_size("XAUUSD") == Decimal("0.005")
         assert isinstance(event, StreamQuote)
         assert event.quote.price == Decimal("3900")
         batch = await provider.fetch_latest_prices(["XAUUSD"])

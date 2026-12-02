@@ -35,6 +35,7 @@ from app.domain.errors import (
     QuoteRequestError,
 )
 from app.domain.streams import MarketStreamProvider
+from app.providers.binance_spot import BinanceTickSizes
 from app.providers.binance_spot_stream import build_binance_spot_stream_provider
 from app.providers.mt5 import PROVIDER as MT5_PROVIDER
 from app.providers.mt5 import MT5Provider
@@ -125,6 +126,9 @@ async def lifespan(application: FastAPI) -> AsyncIterator[None]:
         except Exception:
             await database[0].dispose()
             raise
+    application.state.binance_tick_sizes = BinanceTickSizes(
+        settings.binance_rest_base_url, settings.provider_http_timeout_seconds
+    )
     application.state.mt5_provider = mt5
     provider = MultiProviderStreamProvider(
         providers,

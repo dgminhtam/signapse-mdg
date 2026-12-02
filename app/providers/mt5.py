@@ -73,6 +73,7 @@ class MT5Provider:
         self._rpc_lock = asyncio.Lock()
         self._latest: dict[str, Quote] = {}
         self._connected = False
+        self._tick_sizes: dict[str, Decimal] = {}
         self._last_sequence = 0
         self.rpc_count = 0
         self.tick_count = 0
@@ -117,6 +118,13 @@ class MT5Provider:
                 raise ValueError("MT5 clock mismatch")
             if set(hello["symbols"]) != set(self.symbols) or self._writer is not None:
                 raise ValueError("MT5 symbol allowlist mismatch")
+            raw_steps = hello.get("tickSizes")
+            self._tick_sizes = {
+                name: step
+                for name in self.symbols
+                if isinstance(raw_steps, dict)
+                and (step := parse_decimal(raw_steps.get(name), positive=True)) is not None
+            }
             self._writer = writer
             self._connected = True
             self._last_sequence = 0
@@ -219,6 +227,9 @@ class MT5Provider:
             await asyncio.wait_for(self.events.put(StreamQuote(quote)), 1)
         except TimeoutError as exc:
             raise ValueError("MT5 ingestion backpressure") from exc
+
+    def tick_size(self, provider_symbol: str) -> Decimal | None:
+        return self._tick_sizes.get(provider_symbol) if self._connected else None
 
     async def fetch_latest_prices(self, provider_symbols: list[str]) -> ProviderQuoteBatch:
         quotes = {

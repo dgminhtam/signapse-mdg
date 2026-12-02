@@ -2,11 +2,13 @@ import asyncio
 import logging
 from datetime import UTC, datetime
 from decimal import Decimal
+from time import monotonic
 from typing import Protocol, cast, runtime_checkable
 
 from binance_common.configuration import ConfigurationRestAPI
 from binance_common.errors import Error
-from binance_sdk_spot.rest_api.models import KlinesIntervalEnum
+from binance_common.models import ApiResponse
+from binance_sdk_spot.rest_api.models import ExchangeInfoResponse, KlinesIntervalEnum, PriceFilter
 from binance_sdk_spot.spot import Spot
 
 from app.core.observability import failure_metadata, log_event, log_failure
@@ -35,6 +37,8 @@ class TickerPriceResponse(Protocol):
 
 
 class BinanceSpotRestClient(Protocol):
+    def exchange_info(self, *, symbol: str) -> ApiResponse[ExchangeInfoResponse]: ...
+
     def ticker_price(
         self,
         symbol: str | None = None,
@@ -150,6 +154,36 @@ class BinanceSpotQuoteProvider:
             prices=prices,
             unavailable_symbols=frozenset(unavailable),
         )
+
+
+class BinanceTickSizes:
+    def __init__(self, base_url: str, timeout_seconds: float) -> None:
+        self._client = _build_binance_spot_rest_client(base_url, timeout_seconds)
+        self._cache: dict[str, tuple[float, Decimal | None]] = {}
+        self._lock = asyncio.Lock()
+
+    async def get(self, symbol: str) -> Decimal | None:
+        async with self._lock:
+            expires, step = self._cache.get(symbol, (0.0, None))
+            if expires > monotonic():
+                return step
+            try:
+                step = await asyncio.to_thread(self._read, symbol)
+            except Exception as exc:
+                log_failure(logger, "binance_tick_size_unavailable", exc, provider_symbol=symbol)
+                step = None
+            self._cache[symbol] = (monotonic() + (3600 if step is not None else 60), step)
+            return step
+
+    def _read(self, symbol: str) -> Decimal | None:
+        data = self._client.exchange_info(symbol=symbol).data()
+        for instrument in data.symbols or []:
+            if instrument.symbol == symbol:
+                for item in instrument.filters or []:
+                    rule = item.actual_instance
+                    if isinstance(rule, PriceFilter) and rule.filter_type == "PRICE_FILTER":
+                        return parse_decimal(rule.tick_size, positive=True)
+        return None
 
 
 class BinanceSpotCandleProvider:
