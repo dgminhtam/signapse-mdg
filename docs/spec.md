@@ -537,10 +537,14 @@ Semantics:
 - Events are ordered by `scheduledAt`, then `type`, then `key`.
 - `key` is `{type}:{external_event_id}`. Database `id`, `externalEventId`, provider source, and
   upstream site fields are not exposed.
-- MT5 is the active macro source, mapped to FOREX only. Other types retain readable
-  legacy rows. New key is `FOREX:mt5:<occurrenceId>`; old IDs/rows are retained and
-  never automatically merged across sources.
-- previous retains the original previous value; revision is revised previous,
+- MT5 (default) exposes existing FOREX history including `FOREX:mt5:<occurrenceId>`.
+  Finance Calendar selects only `FOREX:fc:<id>` for FOREX. Other types retain readable
+  legacy rows. Switching hides the other FOREX namespace without rewriting history.
+  No automatic joins. [Mapping, attribution and cutover requirements](finance-calendar.md).
+- Finance Calendar uses exact schedule instants, scalar consensus and reported actual,
+  with source units. Prior can reflect the current vintage. Explicit matched revisions
+  are separated when available. Null incoming figures preserve recorded figures.
+- For MT5, previous retains the original previous value; revision is revised previous,
   not the native revision counter. Numbers retain native digits, K/M/B/T and percent
   suffixes. Unavailable values remain null.
 - New MT5 description, newsUrl and both better/worse assessments are null. Existing
@@ -789,8 +793,9 @@ different types. Indexes support `scheduled_at`, `(calendar_type, scheduled_at)`
 
 New events initialize the seen/changed timestamps. Repeated observations update `last_seen_at`
 while preserving `first_seen_at`; `last_changed_at` advances only for effective normalized content
-changes, including enrichment. Incoming null enrichment preserves existing values. Neither raw
-provider details nor article content is persisted.
+changes, including enrichment. Incoming null enrichment preserves existing values. Finance Calendar retains attribution, selected source metadata in nullable JSONB
+`provenance` and the first successful actual observation in `first_actual_seen_at`.
+No article content is persisted.
 
 The active MT5 refresh does not claim detail enrichment. Legacy enrichment columns
 and repository behavior remain available for historical rows. API reads never trigger
@@ -836,7 +841,7 @@ Recommended stack:
 | Settings | pydantic-settings 2.14.1 | Typed environment configuration. |
 | Binance provider SDK | binance-sdk-spot 9.2.0 | Official Spot REST/WebSocket foundation; synchronous REST calls are offloaded from the event loop. |
 | yfinance provider dependency | yfinance 1.6.0 | Open-source Yahoo Finance wrapper used for latest quotes, historical candles, and asynchronous price streaming on planned commodities and indexes. |
-| Economic calendar source | Native MQL5 CalendarService | Dedicated authenticated TCP connection, validated macro releases and persistence; no web scraping dependency. |
+| Economic calendar source | MT5 or Finance Calendar | One configured adapter per scheduler, persisted reads. |
 | HTTP test client | HTTPX 0.28.1 | ASGI route and integration testing only. |
 | Database | PostgreSQL 18.4 | Reuse relational persistence for candle cache. |
 | DB driver | asyncpg 0.31.0 | Async PostgreSQL driver. |
@@ -883,7 +888,8 @@ Twelve Data key setting; one key or comma-separated keys are both valid. Twelve 
 optional at application startup, for crypto-only requests, and for fully persisted Forex candle
 reads; live Twelve Data quote or candle refreshes require at least one key.
 `ECONOMIC_CALENDAR_POLL_SECONDS=0` disables the calendar listener and refresh job.
-When enabled with a database, MT5_TOKEN_FILE is required. Calendar uses
+`ECONOMIC_CALENDAR_PROVIDER=finance_calendar` requires `FINANCE_CALENDAR_API_KEY`.
+When enabled with a database, the default mt5 calendar requires MT5_TOKEN_FILE and uses
 MT5_CALENDAR_TCP_PORT=9002 and MT5_CALENDAR_TIMEOUT_SECONDS=60; match the MQL
 Service port. Quote TCP remains on 9001.
 

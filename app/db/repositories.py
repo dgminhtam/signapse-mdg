@@ -1,13 +1,13 @@
 import logging
 from datetime import UTC, datetime
-from typing import NoReturn
+from typing import Any, NoReturn
 
-from sqlalchemy import and_, case, func, or_, select, update
+from sqlalchemy import ColumnElement, and_, case, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.core.observability import failure_metadata, log_failure
+from app.core.observability import failure_metadata, log_event, log_failure
 from app.db.models import (
     EconomicCalendarEventModel,
     MarketDataCandleModel,
@@ -218,7 +218,10 @@ class PostgresCandleRepository:
 
 
 class PostgresEconomicCalendarRepository:
-    def __init__(self, session_factory: async_sessionmaker[AsyncSession]) -> None:
+    def __init__(
+        self, session_factory: async_sessionmaker[AsyncSession], *, provider: str = "mt5"
+    ) -> None:
+        self._provider = provider
         self._session_factory = session_factory
 
     async def list_events(
@@ -238,6 +241,15 @@ class PostgresEconomicCalendarRepository:
             )
             .limit(request.limit)
         )
+        model = EconomicCalendarEventModel
+        finance = model.external_event_id.startswith("fc:")
+        if self._provider == "finance_calendar":
+            statement = statement.where(
+                or_(model.calendar_type != "FOREX", finance),
+                model.provenance["status"].astext.is_distinct_from("cancelled"),
+            )
+        else:
+            statement = statement.where(~finance)
         if request.types:
             statement = statement.where(EconomicCalendarEventModel.calendar_type.in_(request.types))
         if request.currencies:
@@ -259,6 +271,7 @@ class PostgresEconomicCalendarRepository:
     async def upsert_events(self, events: list[EconomicCalendarFetchedEvent]) -> None:
         if not events:
             return
+        inserted = updated = 0
         try:
             async with self._session_factory.begin() as session:
                 for event in events:
@@ -277,52 +290,48 @@ class PostgresEconomicCalendarRepository:
                         revision_better_worse=event.revision_better_worse,
                         description=event.description,
                         news_url=event.news_url,
+                        provenance=event.provenance,
+                        first_actual_seen_at=event.actual_observed_at,
                     )
                     excluded = statement.excluded
-                    description = func.coalesce(
-                        excluded.description,
-                        EconomicCalendarEventModel.description,
-                    )
-                    news_url = func.coalesce(
-                        excluded.news_url,
-                        EconomicCalendarEventModel.news_url,
-                    )
+                    model = EconomicCalendarEventModel
+                    updates: dict[str, ColumnElement[Any]] = {
+                        field: excluded[field]
+                        for field in (
+                            "name",
+                            "scheduled_at",
+                            "currency",
+                            "impact",
+                            "actual",
+                            "forecast",
+                            "previous",
+                            "revision",
+                            "actual_better_worse",
+                            "revision_better_worse",
+                            "description",
+                            "news_url",
+                        )
+                    }
+                    preserve = ["description", "news_url"]
+                    if event.provenance is not None:
+                        preserve.extend(
+                            ["currency", "impact", "actual", "forecast", "previous", "revision"]
+                        )
+                    for field in preserve:
+                        updates[field] = func.coalesce(excluded[field], getattr(model, field))
                     changed = or_(
-                        EconomicCalendarEventModel.name.is_distinct_from(excluded.name),
-                        EconomicCalendarEventModel.currency.is_distinct_from(excluded.currency),
-                        EconomicCalendarEventModel.impact.is_distinct_from(excluded.impact),
-                        EconomicCalendarEventModel.scheduled_at.is_distinct_from(
-                            excluded.scheduled_at
-                        ),
-                        EconomicCalendarEventModel.actual.is_distinct_from(excluded.actual),
-                        EconomicCalendarEventModel.forecast.is_distinct_from(excluded.forecast),
-                        EconomicCalendarEventModel.previous.is_distinct_from(excluded.previous),
-                        EconomicCalendarEventModel.revision.is_distinct_from(excluded.revision),
-                        EconomicCalendarEventModel.actual_better_worse.is_distinct_from(
-                            excluded.actual_better_worse
-                        ),
-                        EconomicCalendarEventModel.revision_better_worse.is_distinct_from(
-                            excluded.revision_better_worse
-                        ),
-                        EconomicCalendarEventModel.description.is_distinct_from(description),
-                        EconomicCalendarEventModel.news_url.is_distinct_from(news_url),
+                        *(getattr(model, k).is_distinct_from(v) for k, v in updates.items())
                     )
-                    await session.execute(
+                    if event.provenance is not None:
+                        updates["provenance"] = model.provenance.op("||")(excluded.provenance)
+                        updates["first_actual_seen_at"] = func.coalesce(
+                            model.first_actual_seen_at, excluded.first_actual_seen_at
+                        )
+                    result = await session.execute(
                         statement.on_conflict_do_update(
                             constraint="uq_economic_calendar_events_identity",
                             set_={
-                                "name": excluded.name,
-                                "currency": excluded.currency,
-                                "impact": excluded.impact,
-                                "scheduled_at": excluded.scheduled_at,
-                                "actual": excluded.actual,
-                                "forecast": excluded.forecast,
-                                "previous": excluded.previous,
-                                "revision": excluded.revision,
-                                "actual_better_worse": excluded.actual_better_worse,
-                                "revision_better_worse": excluded.revision_better_worse,
-                                "description": description,
-                                "news_url": news_url,
+                                **updates,
                                 "last_seen_at": func.now(),
                                 "last_changed_at": case(
                                     (changed, func.now()),
@@ -330,8 +339,22 @@ class PostgresEconomicCalendarRepository:
                                 ),
                                 "updated_at": func.now(),
                             },
+                        ).returning(
+                            model.first_seen_at == func.now(), model.last_changed_at == func.now()
                         )
                     )
+                    new, changed_now = result.one()
+                    inserted += int(new)
+                    updated += int(changed_now and not new)
+            log_event(
+                logger,
+                logging.INFO,
+                "economic_calendar_upsert",
+                inserted_rows=inserted,
+                updated_rows=updated,
+                skipped_count=len(events) - inserted - updated,
+                provider="FINANCE_CALENDAR" if events[0].provenance else "MT5_CALENDAR",
+            )
         except SQLAlchemyError as exc:
             _raise_database_failure(
                 exc,

@@ -15,6 +15,7 @@ from sqlalchemy import (
     func,
     text,
 )
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base
@@ -208,6 +209,8 @@ class EconomicCalendarEventModel(Base):
     revision_better_worse: Mapped[str | None] = mapped_column(Text, nullable=True)
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
     news_url: Mapped[str | None] = mapped_column(Text, nullable=True)
+    provenance: Mapped[dict[str, object] | None] = mapped_column(JSONB(none_as_null=True))
+    first_actual_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     enrichment_attempted_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True),
         nullable=True,

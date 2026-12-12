@@ -325,7 +325,11 @@ Important constraints:
 
 ### Economic Calendar Provider
 
-Use native MQL5 functions through CalendarService and the standard-library asyncio
+Select Finance Calendar via [configuration](finance-calendar.md). HTTPX 0.28.1 is a
+runtime dependency for cancellable async REST reads. [ADR 0006](adr/0006-finance-calendar.md)
+records the official SDK evaluation.
+
+By default use native MQL5 functions through CalendarService and the standard-library asyncio
 TCP listener in MT5CalendarProvider. The official Python module has no calendar API;
 see [ADR 0005](adr/0005-mt5-economic-calendar.md) for the direct-protocol exception,
 normalization and accepted source replacement. No helper process or new SDK is added.

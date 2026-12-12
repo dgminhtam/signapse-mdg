@@ -1,7 +1,8 @@
 from functools import lru_cache
 from pathlib import Path
+from typing import Literal, Self
 
-from pydantic import Field
+from pydantic import AnyHttpUrl, Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -10,6 +11,7 @@ class Settings(BaseSettings):
         env_file=".env",
         env_file_encoding="utf-8",
         extra="ignore",
+        hide_input_in_errors=True,
     )
 
     database_url: str | None = None
@@ -35,6 +37,23 @@ class Settings(BaseSettings):
     stream_idle_grace_seconds: float = Field(default=5, ge=0)
     stream_freshness_check_seconds: float = Field(default=1, gt=0)
     twelvedata_ws_heartbeat_seconds: float = Field(default=15, gt=0)
+    economic_calendar_provider: Literal["mt5", "finance_calendar"] = "mt5"
+    finance_calendar_api_key: SecretStr | None = Field(default=None, repr=False)
+    finance_calendar_base_url: str = "https://www.financecalendar.com/wp-json/fc/v1"
+
+    @model_validator(mode="after")
+    def validate_calendar(self) -> Self:
+        if self.economic_calendar_provider == "finance_calendar":
+            key = self.finance_calendar_api_key
+            if not key or not key.get_secret_value().strip():
+                raise ValueError("FINANCE_CALENDAR_API_KEY required for finance_calendar")
+            if not all(33 <= ord(c) <= 126 for c in key.get_secret_value().strip()):
+                raise ValueError("Invalid FINANCE_CALENDAR_API_KEY format")
+            url = AnyHttpUrl(self.finance_calendar_base_url)
+            if url.scheme != "https" or url.username or url.password or url.query or url.fragment:
+                raise ValueError("FINANCE_CALENDAR_BASE_URL requires a clean HTTPS URL")
+        return self
+
     economic_calendar_poll_seconds: float = Field(default=300, ge=0)
     mt5_enabled: bool = False
     mt5_tcp_host: str = "0.0.0.0"

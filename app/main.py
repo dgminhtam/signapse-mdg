@@ -26,6 +26,7 @@ from app.core.cronjob import CronjobManager
 from app.core.observability import DiagnosticContextMiddleware, configure_logging
 from app.db.repositories import PostgresEconomicCalendarRepository, PostgresSymbolRepository
 from app.db.session import build_session_factory
+from app.domain.economic_calendar import EconomicCalendarProvider
 from app.domain.errors import (
     CandleRequestError,
     DatabaseUnavailableError,
@@ -37,6 +38,7 @@ from app.domain.errors import (
 from app.domain.streams import MarketStreamProvider
 from app.providers.binance_spot import BinanceTickSizes
 from app.providers.binance_spot_stream import build_binance_spot_stream_provider
+from app.providers.finance_calendar import FinanceCalendarProvider
 from app.providers.mt5 import PROVIDER as MT5_PROVIDER
 from app.providers.mt5 import MT5Provider
 from app.providers.mt5_calendar import MT5CalendarProvider
@@ -61,22 +63,34 @@ async def lifespan(application: FastAPI) -> AsyncIterator[None]:
     database = build_session_factory(settings)
     calendar: MT5CalendarProvider | None = None
     if database is not None and settings.economic_calendar_poll_seconds > 0:
-        if settings.mt5_token_file is None:
-            raise ValueError(
-                "Calendar refresh requires MT5_TOKEN_FILE; set poll seconds to 0 to disable"
+        source: EconomicCalendarProvider
+        if settings.economic_calendar_provider == "finance_calendar":
+            assert settings.finance_calendar_api_key is not None
+            source = FinanceCalendarProvider(
+                settings.finance_calendar_api_key,
+                settings.finance_calendar_base_url,
+                settings.provider_http_timeout_seconds,
             )
-        if settings.mt5_calendar_tcp_port == settings.mt5_tcp_port and settings.mt5_enabled:
-            raise ValueError("Quote and calendar listeners require separate ports")
-        calendar = MT5CalendarProvider(
-            token_file=settings.mt5_token_file,
-            host=settings.mt5_tcp_host,
-            port=settings.mt5_calendar_tcp_port,
-            timeout_seconds=settings.mt5_calendar_timeout_seconds,
-        )
+        else:
+            if settings.mt5_token_file is None:
+                raise ValueError(
+                    "Calendar refresh requires MT5_TOKEN_FILE; set poll seconds to 0 to disable"
+                )
+            if settings.mt5_calendar_tcp_port == settings.mt5_tcp_port and settings.mt5_enabled:
+                raise ValueError("Quote and calendar listeners require separate ports")
+            calendar = MT5CalendarProvider(
+                token_file=settings.mt5_token_file,
+                host=settings.mt5_tcp_host,
+                port=settings.mt5_calendar_tcp_port,
+                timeout_seconds=settings.mt5_calendar_timeout_seconds,
+            )
+            source = calendar
         cronjob_manager.register(
             EconomicCalendarFetchCronjob(
                 EconomicCalendarRefreshService(
-                    provider=calendar, repository=PostgresEconomicCalendarRepository(database[1])
+                    provider=source,
+                    repository=PostgresEconomicCalendarRepository(database[1]),
+                    provider_name="FINANCE_CALENDAR" if calendar is None else "MT5_CALENDAR",
                 ),
                 interval_seconds=settings.economic_calendar_poll_seconds,
             )

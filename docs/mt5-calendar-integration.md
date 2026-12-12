@@ -1,5 +1,7 @@
 # Native MT5 calendar tích hợp MDG — local
 
+MT5 vẫn là mặc định. Xem [hướng dẫn chuyển nguồn](finance-calendar.md) trước khi bật Finance Calendar.
+
 Ngày 2026-11-04. Branch `codex/mt5-calendar-poc`, base `ef62137` + working tree chưa commit.
 **CalendarService đã nối vào refresh, PostgreSQL và API MDG; nguồn scraper cũ đã được gỡ.**
 Phạm vi bàn giao là implementation và kiểm thử local, chưa deploy dev/server.

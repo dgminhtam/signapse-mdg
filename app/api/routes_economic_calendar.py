@@ -15,6 +15,7 @@ from app.api.openapi import (
     query_parameter,
 )
 from app.api.serialization import format_datetime
+from app.core.config import get_settings
 from app.db.repositories import PostgresEconomicCalendarRepository
 from app.db.session import get_session_factory
 from app.domain.economic_calendar import EconomicCalendarRepository, EconomicCalendarResult
@@ -33,18 +34,18 @@ class EconomicCalendarEventResponse(BaseModel):
     model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True, extra="forbid")
 
     key: str = Field(
-        description="Stable type:external_event_id identifier; MT5 suffix is mt5:occurrenceId."
+        description="Stable type:external_event_id with mt5:occurrenceId or fc:eventId."
     )
-    type: str = Field(
-        description="MT5 macro events use FOREX; other categories retain legacy data."
-    )
+    type: str = Field(description="Macro events use FOREX; other categories retain legacy data.")
     name: str = Field(description="Upstream event name.")
     currency: str | None = Field(description="Normalized upstream currency; null when unavailable.")
     impact: str | None = Field(description="Upstream impact label; null when unavailable.")
     scheduled_at: UtcTimestamp = Field(description="Scheduled event time in UTC.")
     actual: str | None = Field(description="Reported actual value as upstream text, nullable.")
     forecast: str | None = Field(description="Forecast value as upstream text, nullable.")
-    previous: str | None = Field(description="Previous value as upstream text, nullable.")
+    previous: str | None = Field(
+        description="Prior period at recorded vintage, nullable. Original print is not guaranteed."
+    )
     revision: str | None = Field(
         description="Revised previous value as text, nullable; not the MT5 revision counter."
     )
@@ -81,7 +82,9 @@ def get_economic_calendar_repository(
         Depends(get_session_factory),
     ],
 ) -> EconomicCalendarRepository:
-    return PostgresEconomicCalendarRepository(session_factory)
+    return PostgresEconomicCalendarRepository(
+        session_factory, provider=get_settings().economic_calendar_provider
+    )
 
 
 def get_economic_calendar_service(
@@ -97,7 +100,8 @@ def get_economic_calendar_service(
     "/economic-calendar",
     response_model=EconomicCalendarResponse,
     summary="Read persisted economic calendar events",
-    description="Reads persisted events only; does not query MT5 or trigger a refresh. "
+    description="Reads persisted events only; does not query providers or trigger a refresh. "
+    "FOREX uses the configured source. Switching sources changes the visible key namespace. "
     "Required UTC bounds satisfy from < to and select from <= scheduledAt < to. "
     "Events are ordered by scheduledAt, type and external event identifier (the suffix of key). "
     "CSV filters trim, uppercase, discard empty items and deduplicate; an explicitly empty "

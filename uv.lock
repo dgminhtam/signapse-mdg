@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = "==3.14.*"
 resolution-markers = [
     "sys_platform == 'win32'",
@@ -1366,6 +1366,7 @@ dependencies = [
     { name = "asyncpg" },
     { name = "binance-sdk-spot" },
     { name = "fastapi", extra = ["standard-no-fastapi-cloud-cli"] },
+    { name = "httpx" },
     { name = "pandas-market-calendars" },
     { name = "pydantic" },
     { name = "pydantic-settings" },
@@ -1378,7 +1379,6 @@ dependencies = [
 
 [package.dev-dependencies]
 dev = [
-    { name = "httpx" },
     { name = "mypy" },
     { name = "pytest" },
     { name = "pytest-asyncio" },
@@ -1391,6 +1391,7 @@ requires-dist = [
     { name = "asyncpg", specifier = "==0.31.0" },
     { name = "binance-sdk-spot", specifier = "==9.2.0" },
     { name = "fastapi", extras = ["standard-no-fastapi-cloud-cli"], specifier = "==0.137.2" },
+    { name = "httpx", specifier = "==0.28.1" },
     { name = "pandas-market-calendars", specifier = "==5.4.0" },
     { name = "pydantic", specifier = "==2.13.4" },
     { name = "pydantic-settings", specifier = "==2.14.1" },
@@ -1403,7 +1404,6 @@ requires-dist = [
 
 [package.metadata.requires-dev]
 dev = [
-    { name = "httpx", specifier = "==0.28.1" },
     { name = "mypy", specifier = "==2.1.0" },
     { name = "pytest", specifier = "==9.1.0" },
     { name = "pytest-asyncio", specifier = "==1.4.0" },

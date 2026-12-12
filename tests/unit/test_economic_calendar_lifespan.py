@@ -1,3 +1,4 @@
+import secrets
 from pathlib import Path
 
 import pytest
@@ -89,6 +90,32 @@ def test_lifespan_registers_economic_calendar_cronjob_when_enabled(
     assert engine.disposed is True
     assert application.state.mt5_calendar_provider.started
     assert application.state.mt5_calendar_provider.closed
+
+
+def test_finance_calendar_without_mt5(monkeypatch):
+    _stub_stream_providers(monkeypatch)
+    settings = Settings(
+        economic_calendar_provider="finance_calendar",
+        finance_calendar_api_key=secrets.token_hex(),
+        economic_calendar_poll_seconds=900,
+        mt5_enabled=False,
+        mt5_token_file=None,
+    )
+    monkeypatch.setattr(main_module, "get_settings", lambda: settings)
+    monkeypatch.setattr(
+        main_module, "build_session_factory", lambda settings: (FakeEngine(), object())
+    )
+    registered = []
+
+    def job(service, *, interval_seconds):
+        registered.append((type(service._provider), interval_seconds))
+        return FakeEconomicCalendarCronjob(service, interval_seconds=interval_seconds)
+
+    monkeypatch.setattr(main_module, "EconomicCalendarFetchCronjob", job)
+    app = main_module.create_app()
+    with TestClient(app):
+        assert app.state.mt5_calendar_provider is None
+        assert registered == [(main_module.FinanceCalendarProvider, 900)]
 
 
 def test_lifespan_skips_economic_calendar_cronjob_when_poll_seconds_zero(

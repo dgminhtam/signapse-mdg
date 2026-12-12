@@ -323,12 +323,17 @@ Recommended initial timeframes:
 ### Economic Calendar Refresh
 
 When DATABASE_URL is configured and ECONOMIC_CALENDAR_POLL_SECONDS > 0, lifespan
-starts a dedicated MT5CalendarProvider listener and registers economic-calendar-refresh
-with run_on_start=true. MT5_TOKEN_FILE is required. Default calendar port 9002 is
+registers economic-calendar-refresh with run_on_start=true. One provider handles FOREX.
+Finance Calendar fetches complete REST pages, validates totals and unique event IDs,
+filters UTC bounds and commits through the same repository. A null incoming figure
+preserves the last recorded value. GET selects the configured namespace before paging.
+[Runbook and limitations](finance-calendar.md) and [ADR 0006](adr/0006-finance-calendar.md).
+
+The default MT5 adapter starts a dedicated listener and requires MT5_TOKEN_FILE. Default calendar port 9002 is
 separate from quote port 9001; both MQL5 Services share one MT5/Wine terminal.
 
 Each run reads FOREX macro data from UTC today minus two days through today plus
-seven days. Bounded seven-day RPCs stage the complete window before one upsert.
+seven days (exclusive). MT5 bounded seven-day RPCs stage the complete window before one upsert.
 Authentication, role, clock, correlation ID, row totals, native errors, duplicate
 occurrences and numeric metadata are validated. Partial/failed windows do not
 persist their earlier pages. Calendar session-offset conversion is separate from

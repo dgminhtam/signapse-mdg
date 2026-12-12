@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import time
 from collections.abc import Callable
@@ -20,13 +21,22 @@ class EconomicCalendarRefreshService:
         provider: EconomicCalendarProvider,
         repository: EconomicCalendarRepository,
         *,
+        provider_name: str = "MT5_CALENDAR",
         clock: Callable[[], datetime] | None = None,
     ) -> None:
+        self._provider_name = provider_name
+        self._lock = asyncio.Lock()
         self._provider = provider
         self._repository = repository
         self._clock = clock or (lambda: datetime.now(UTC))
 
     async def refresh(self) -> None:
+        if self._lock.locked():
+            return
+        async with self._lock:
+            await self._sync()
+
+    async def _sync(self) -> None:
         started = time.perf_counter()
         now = self._clock().astimezone(UTC)
         today = now.replace(
@@ -41,23 +51,15 @@ class EconomicCalendarRefreshService:
         for calendar_type in CALENDAR_TYPES:
             events.extend(await self._provider.fetch_events(calendar_type, start, end))
         await self._repository.upsert_events(events)
-        _log_refresh_completed(provider_rows=len(events), started=started)
-
-
-def _log_refresh_completed(
-    *,
-    provider_rows: int,
-    started: float,
-) -> None:
-    log_event(
-        logger,
-        logging.INFO,
-        "economic_calendar_refresh_completed",
-        operation="economic_calendar.refresh",
-        provider="MT5_CALENDAR",
-        provider_rows=provider_rows,
-        latency_ms=round((time.perf_counter() - started) * 1000, 3),
-    )
+        log_event(
+            logger,
+            logging.INFO,
+            "economic_calendar_refresh_completed",
+            operation="economic_calendar.refresh",
+            provider=self._provider_name,
+            provider_rows=len(events),
+            latency_ms=round((time.perf_counter() - started) * 1000, 3),
+        )
 
 
 class EconomicCalendarFetchCronjob(Cronjob):
