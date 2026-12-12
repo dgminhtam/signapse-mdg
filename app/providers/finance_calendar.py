@@ -241,7 +241,9 @@ class FinanceCalendarProvider:
         self._transport = transport
         self._resume = 0.0
 
-    async def _request(self, client: httpx.AsyncClient, params: dict[str, str | int]) -> Row:
+    async def _request(
+        self, client: httpx.AsyncClient, params: dict[str, str | int], *, changes: bool = False
+    ) -> Row:
         for attempt in range(3):
             started = time.monotonic()
             status = 0
@@ -249,7 +251,10 @@ class FinanceCalendarProvider:
             reason = "NETWORK"
             try:
                 async with asyncio.timeout(self._timeout):
-                    response = await client.get(self._url, params=params)
+                    response = await client.get(
+                        self._url.removesuffix("/calendar") + "/changes" if changes else self._url,
+                        params=params,
+                    )
                 status = response.status_code
                 if status == 200:
                     payload = response.json()
@@ -269,6 +274,7 @@ class FinanceCalendarProvider:
                     attempt=attempt + 1,
                     upstream_status=status,
                     provider_call_count=1,
+                    upstream_operation="changes" if changes else "calendar",
                     latency_ms=round((time.monotonic() - started) * 1000, 3),
                 )
             if status in {401, 402, 403}:
@@ -281,6 +287,31 @@ class FinanceCalendarProvider:
                 break
             await asyncio.sleep(max(delay, 0.5 * 2**attempt))
         raise _failure(reason)
+
+    async def has_changes(self, since: datetime) -> bool:
+        """Probe for any changes. A hit triggers an authoritative full window refresh."""
+        if time.monotonic() < self._resume:
+            raise _failure("COOLDOWN")
+        try:
+            async with httpx.AsyncClient(
+                headers={"X-API-Key": self._key.get_secret_value().strip()},
+                transport=self._transport,
+                timeout=self._timeout,
+            ) as client:
+                data = await self._request(
+                    client,
+                    {
+                        "since": since.astimezone(UTC).isoformat(timespec="seconds"),
+                        "fields": "actual,consensus,prior,release_at_utc,date,status",
+                        "limit": 1,
+                    },
+                    changes=True,
+                )
+            if type(data.get("total")) is int and data["total"] >= 0:
+                return bool(data["total"])
+        except ValueError, TypeError:
+            pass
+        raise _failure("INVALID_RESPONSE")
 
     async def fetch_events(
         self, calendar_type: str, start: datetime, end: datetime

@@ -41,8 +41,27 @@ class Settings(BaseSettings):
     finance_calendar_api_key: SecretStr | None = Field(default=None, repr=False)
     finance_calendar_base_url: str = "https://www.financecalendar.com/wp-json/fc/v1"
 
+    finance_calendar_webhook_secret: SecretStr | None = Field(default=None, repr=False)
+    mdg_calendar_notification_secret: SecretStr | None = Field(default=None, repr=False)
+    calendar_notification_url: str = "http://api:8484/webhooks/mdg-calendar"
+
     @model_validator(mode="after")
     def validate_calendar(self) -> Self:
+        if self.finance_calendar_webhook_secret or self.mdg_calendar_notification_secret:
+            if not (
+                self.finance_calendar_webhook_secret
+                and self.mdg_calendar_notification_secret
+                and len(self.mdg_calendar_notification_secret.get_secret_value()) >= 32
+                and self.economic_calendar_provider == "finance_calendar"
+                and self.database_url
+                and self.economic_calendar_poll_seconds > 0
+            ):
+                raise ValueError(
+                    "Calendar push requires both secrets, Finance Calendar, DB and polling"
+                )
+            target = AnyHttpUrl(self.calendar_notification_url)
+            if target.username or target.password or target.query or target.fragment:
+                raise ValueError("Invalid calendar notification URL")
         if self.economic_calendar_provider == "finance_calendar":
             key = self.finance_calendar_api_key
             if not key or not key.get_secret_value().strip():
@@ -54,6 +73,7 @@ class Settings(BaseSettings):
                 raise ValueError("FINANCE_CALENDAR_BASE_URL requires a clean HTTPS URL")
         return self
 
+    finance_calendar_change_probe_seconds: int = Field(default=60, ge=0)
     finance_calendar_lookahead_days: int = Field(default=30, ge=1, le=89)
     economic_calendar_poll_seconds: float = Field(default=300, ge=0)
     mt5_enabled: bool = False

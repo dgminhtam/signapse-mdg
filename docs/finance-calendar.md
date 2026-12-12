@@ -186,3 +186,53 @@ observed_seconds tính từ scheduledAt hiện lưu tới lần đầu MDG thấ
 late_start, giờ âm, đổi lịch, auction-close và thời gian outage. Poll, mạng và lúc bắt
 đầu theo dõi đều tác động. Đây không phải thời gian provider phát dữ liệu hoặc UI hiển thị.
 Không có cam kết realtime.
+
+## Webhook Finance Calendar và thông báo cho Backend
+
+MDG có một tiến trình scheduler. BE công khai POST /webhooks/finance-calendar và chuyển
+nội dung gốc đến POST /v1/webhooks/finance-calendar trên MDG qua mạng riêng. Giữ nguyên
+X-FC-Webhook-Id, X-FC-Webhook-Type, X-FC-Webhook-Timestamp và X-FC-Webhook-Signature.
+MDG xác minh HMAC-SHA256 theo [API reference](https://www.financecalendar.com/api/reference/),
+cửa sổ 300 giây, tối đa 1 MiB. Chỉ gửi HTTP 204 sau khi lưu receipt hoặc nhận lại delivery cũ.
+Không lưu raw payload, signature có thể tái sử dụng hay khóa trong log. Đồng bộ đồng hồ UTC.
+
+1. Migrate 20261213_0023 trước khi chạy MDG mới. Đặt MDG_CALENDAR_NOTIFICATION_SECRET
+   bằng cùng một chuỗi ngẫu nhiên riêng (tối thiểu 32 ký tự) trên BE và MDG.
+   Chỉ dùng một cặp cho mỗi môi trường. Trong Compose cấp biến cho container BE.
+2. Khi BE bật push, BE pause EconomicCalendarSyncJob trong Quartz, giữ các job cảnh báo và
+   API manual sync. Kiểm tra POST /webhooks/mdg-calendar từ MDG đến BE qua mạng nội bộ.
+   CALENDAR_NOTIFICATION_URL mặc định http://api:8484/webhooks/mdg-calendar.
+   Không dùng HTTP ngoài mạng tin cậy. HMAC nội bộ xác thực timestamp.id qua X-MDG-Id,
+   X-MDG-Timestamp và X-MDG-Signature. Chỉ chấp nhận HTTP 204.
+3. Đăng ký POST /webhooks bằng API key của môi trường, url là HTTPS public của BE với
+   path /webhooks/finance-calendar. Đăng ký result.published, consensus.updated,
+   schedule.rescheduled, schedule.cancelled, event.added. Giữ secret được trả về một lần
+   tại FINANCE_CALENDAR_WEBHOOK_SECRET riêng MDG. Khởi động lại scheduler với cả hai secret.
+   Không truyền secret trên URL hoặc dòng lệnh. Các biến push để trống khi không dùng.
+4. POST /webhooks/{id}/test, sau đó GET /webhooks kiểm tra last_http_status=204.
+   Quan sát calendar_webhook_received, calendar_webhook_processed và
+   calendar_backend_notification ở MDG và MDG calendar notification processed ở BE.
+   Một webhook.test chạy cả hai chặng dù dữ liệu không đổi. Không giả lập kết quả kinh tế.
+5. Khi rollback, gỡ đúng subscription của môi trường, bỏ cả hai secret ở MDG và bỏ
+   notification secret ở BE, restart hai phía và resume EconomicCalendarSyncJob nếu đã pause.
+   Không downgrade DB có receipt đang xử lý.
+
+MDG gộp delivery đến gần nhau rồi lấy lại /calendar theo cửa sổ hiện hành. Chỉ phát
+thông báo khi có insert hoặc thay đổi nội dung thực, kể cả cập nhật từ lần đối soát.
+Ghi thông báo trong cùng transaction với upsert. BE đọc snapshot đã commit từ GET hiện tại.
+Giữ idempotency theo key khi gửi lại. Hai worker độc lập xử lý receipt và callback,
+retry sau 1, 2, 4 giây tăng dần tới 60 giây, khôi phục khi restart. Không chạy đồng thời
+nhiều scheduler cho cùng DB. Bảng calendar_deliveries chứa hash ID, loại và mốc xử lý.
+Với receipt nguồn, delivered_at là lúc kết thúc xử lý nội bộ. Với calendar.changed
+và calendar.test, đó là lúc nhận xác nhận của BE. Đếm delivered_at IS NULL khi điều tra
+backlog và kiểm tra calendar_push_retry. Hiện chưa tự dọn lịch sử receipt.
+
+Khi bật webhook, FINANCE_CALENDAR_CHANGE_PROBE_SECONDS mặc định 60, đặt 0 để tắt.
+MDG hỏi /changes với limit=1 từ đầu lần lấy snapshot thành công trước. Chỉ dùng total
+để quyết định đọc lại toàn cửa sổ. Không tiêu thụ từng change, không advance cursor.
+Poll đầy đủ 900 giây vẫn đối soát. Khoảng 1.440 probe và 96 lượt đầy đủ mỗi ngày Dev
+cộng số batch do webhook, thay đổi, retry và pagination. BE không chạy polling ở chế độ push.
+
+Độ trễ sau thông báo còn phụ thuộc nguồn, HTTP và commit. Không cam kết realtime.
+Không tự xóa dữ liệu khi thay đổi nằm ngoài cửa sổ hoặc khi sự kiện biến mất.
+Chưa có tombstone từ MDG sang BE nên cần rà soát các bản ghi đã nhập nếu nguồn hủy.

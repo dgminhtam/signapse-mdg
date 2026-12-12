@@ -1001,3 +1001,10 @@ Custom query parsers retain their HTTP 400 envelope; providerMappings is optiona
 as null, while nullable economic-calendar fields and error.details keep their keys.
 Configured quote/candle limits and cache thresholds are reflected in operation metadata.
 `x-build-revision` reports SOURCE_REVISION (default unknown); local generation does not prove deployment.
+
+### Economic calendar notifications
+
+The optional [Finance Calendar webhook](finance-calendar.md) accepts signed deliveries on
+POST /v1/webhooks/finance-calendar. HTTP 204 confirms durable acceptance or duplication.
+A refresh reads the authoritative window before pushing a signed invalidation to the
+configured backend. GET /v1/economic-calendar remains a persisted read with its existing shape.

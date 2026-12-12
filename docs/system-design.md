@@ -968,3 +968,11 @@ adds correlation headers, public security metadata, configured quote/candle limi
 `x-build-revision` from `SOURCE_REVISION`. Query metadata documents the existing custom parsers
 without moving validation into FastAPI binding or changing their HTTP 400 behavior.
 See [contract rules](api-contract-rules.md) for local verification and publication evidence.
+
+### Calendar push delivery
+
+The public BE relay preserves the signed request bytes. MDG verifies the delivery and
+records it in PostgreSQL before acknowledging it. A worker coalesces receipts, waits for
+an in-flight refresh and runs the normal refresh. Event writes and pending notifications
+commit together. A second worker delivers authenticated notifications and retries independently.
+A lightweight change probe and the full refresh remain on MDG. See [operations](finance-calendar.md).

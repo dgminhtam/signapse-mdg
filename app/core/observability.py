@@ -29,6 +29,8 @@ _REQUEST_CONTEXT: ContextVar[dict[str, Any] | None] = ContextVar(
 _ALLOWED_FIELDS = {
     "request_id",
     "job_id",
+    "delivery_id",
+    "delivery_type",
     "job_name",
     "operation",
     "method",

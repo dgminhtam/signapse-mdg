@@ -1,6 +1,8 @@
+import asyncio
 import logging
 from datetime import UTC, datetime
 from typing import Any, NoReturn
+from uuid import uuid4
 
 from sqlalchemy import ColumnElement, and_, case, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
@@ -9,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.observability import failure_metadata, log_event, log_failure
 from app.db.models import (
+    CalendarDelivery,
     EconomicCalendarEventModel,
     MarketDataCandleModel,
     SupportedSymbolModel,
@@ -219,8 +222,13 @@ class PostgresCandleRepository:
 
 class PostgresEconomicCalendarRepository:
     def __init__(
-        self, session_factory: async_sessionmaker[AsyncSession], *, provider: str = "mt5"
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        *,
+        provider: str = "mt5",
+        notifications: asyncio.Event | None = None,
     ) -> None:
+        self._notifications = notifications
         self._provider = provider
         self._session_factory = session_factory
 
@@ -347,6 +355,14 @@ class PostgresEconomicCalendarRepository:
                     new, changed_now = result.one()
                     inserted += int(new)
                     updated += int(changed_now and not new)
+                if self._notifications is not None and (inserted or updated):
+                    session.add(
+                        CalendarDelivery(
+                            id=uuid4().hex, kind="calendar.changed", refreshed_at=datetime.now(UTC)
+                        )
+                    )
+            if self._notifications is not None and (inserted or updated):
+                self._notifications.set()
             log_event(
                 logger,
                 logging.INFO,

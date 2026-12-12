@@ -169,6 +169,21 @@ class MarketDataCandleModel(Base):
     )
 
 
+class CalendarDelivery(Base):
+    __tablename__ = "calendar_deliveries"
+    __table_args__ = (
+        Index("ix_calendar_pending", "received_at", postgresql_where=text("delivered_at IS NULL")),
+    )
+    id: Mapped[str] = mapped_column(Text, primary_key=True)
+    fingerprint: Mapped[str | None] = mapped_column(Text, unique=True)
+    kind: Mapped[str] = mapped_column(Text)
+    received_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    refreshed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    delivered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
 class EconomicCalendarEventModel(Base):
     __tablename__ = "economic_calendar_events"
     __table_args__ = (
