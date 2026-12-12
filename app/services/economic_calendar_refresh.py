@@ -21,9 +21,11 @@ class EconomicCalendarRefreshService:
         provider: EconomicCalendarProvider,
         repository: EconomicCalendarRepository,
         *,
+        lookahead_days: int = LOOKAHEAD_DAYS,
         provider_name: str = "MT5_CALENDAR",
         clock: Callable[[], datetime] | None = None,
     ) -> None:
+        self._lookahead_days = lookahead_days
         self._provider_name = provider_name
         self._lock = asyncio.Lock()
         self._provider = provider
@@ -46,7 +48,7 @@ class EconomicCalendarRefreshService:
             microsecond=0,
         )
         start = today - timedelta(days=LOOKBACK_DAYS)
-        end = today + timedelta(days=LOOKAHEAD_DAYS)
+        end = today + timedelta(days=self._lookahead_days)
         events = []
         for calendar_type in CALENDAR_TYPES:
             events.extend(await self._provider.fetch_events(calendar_type, start, end))

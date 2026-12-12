@@ -54,7 +54,18 @@ async def test_switch_and_refresh(database_engine, monkeypatch, tmp_path):
     partial = dict(updated, id="partial")
     responses = iter(
         [
-            page([pending], 1),
+            page(
+                [
+                    pending,
+                    dict(
+                        pending,
+                        id="ons-91e094466c138aed4241",
+                        source_url="https://www.ons.gov.uk/releases/"
+                        "uklabourmarketstatisticsquarterlyqualityassessmentdecember2026",
+                    ),
+                ],
+                2,
+            ),
             page([updated], 1),
             page([updated], 1),
             page([dict(updated, actual=None, prior=None, consensus=None)], 1),

@@ -54,6 +54,7 @@ class Settings(BaseSettings):
                 raise ValueError("FINANCE_CALENDAR_BASE_URL requires a clean HTTPS URL")
         return self
 
+    finance_calendar_lookahead_days: int = Field(default=30, ge=1, le=89)
     economic_calendar_poll_seconds: float = Field(default=300, ge=0)
     mt5_enabled: bool = False
     mt5_tcp_host: str = "0.0.0.0"

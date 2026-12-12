@@ -28,6 +28,7 @@ ECONOMIC_CALENDAR_PROVIDER=finance_calendar
 FINANCE_CALENDAR_BASE_URL=https://www.financecalendar.com/wp-json/fc/v1
 FINANCE_CALENDAR_API_KEY=
 ECONOMIC_CALENDAR_POLL_SECONDS=900
+FINANCE_CALENDAR_LOOKAHEAD_DAYS=30
 # Production dùng key khác và ECONOMIC_CALENDAR_POLL_SECONDS=60
 ```
 
@@ -65,11 +66,11 @@ ORDER BY last_seen_at DESC, scheduled_at LIMIT 50;
 
 | MDG | Finance Calendar v1 và cách xử lý |
 | --- | --- |
-| key | FOREX:fc: cộng id ổn định của event. Giữ source_id, native_id nếu có để điều tra. |
-| type | FOREX cho economic-indicators và central-banks-monetary-policy. Bỏ crypto và ngày nghỉ. |
+| key | FOREX:fc: hoặc CRYPTO:fc: cộng id ổn định của event. Giữ source_id, native_id nếu có để điều tra. |
+| type | FOREX cho economic-indicators, central-banks-monetary-policy và central-bank-speeches. CRYPTO cho sự kiện có đúng một ticker BTC hoặc ETH trong assets. Không tự gán impact. |
 | scheduledAt | release_at_utc có offset, đổi UTC, giữ giây. Bỏ ngày không giờ, khoảng giờ, tháng ước tính. |
 | name | name ngắn từ nguồn. |
-| currency | Suy từ country theo bảng CURRENCIES trong adapter, ví dụ US → USD, EU → EUR, GB → GBP. Không biết trả null. |
+| currency | Crypto lấy ticker từ assets[].symbol. Macro suy từ country theo bảng CURRENCIES trong adapter, ví dụ US → USD, EU → EUR, GB → GBP. Không biết trả null. |
 | impact | high, medium, low thành HIGH, MEDIUM, LOW. Khác trả null. |
 | forecast | consensus, có thể là ước tính của provider. Không chọn bừa trong forecasts đa chỉ số. |
 | previous | prior theo vintage hiện có, không đảm bảo là số công bố đầu tiên. Nếu có cặp điều chỉnh rõ ràng lấy previous_value. |
@@ -88,7 +89,7 @@ khi kết luận. Không có tombstone tự động. Cửa sổ ngắn cũng có
 
 ## Request, quota và phục hồi
 
-Ngày D theo UTC, giữ [D−2 00:00, D+7 00:00). GET /calendar dùng from=D−3, to=D+7
+Ngày D theo UTC, giữ [D−2 00:00, D+N 00:00). N mặc định 30 (1–89), MT5 vẫn 7. GET /calendar dùng from=D−3, to=D+N
 để bao ngày địa phương ở biên, lọc lại theo instant. Tối đa 500 dòng/trang, offset
 tăng theo count đến total. Từ chối batch rỗng, count sai, đổi total, trùng id,
 sai khoảng trả về, thiếu attribution, JSON lỗi hoặc vượt 10 trang. Offset không bảo đảm
@@ -107,6 +108,15 @@ Chỉ upsert sau khi đủ trang, cùng một transaction. Không xóa khi ngu�
   Hạn mức chung reset 00:00 UTC. Paid tính request được chấp nhận, kể cả một số lỗi.
   429 bị từ chối không trừ thêm. Đếm finance_calendar_request là số lần thử,
   gồm retry và lỗi mạng. Đối chiếu số trừ thực với tài khoản.
+
+## Đối soát dữ liệu Anh
+
+Ngày 15/12/2026, ba series gb-jobs, gb-average-earnings và gb-average-earnings-ex-bonus
+được gắn cả vào [bản công bố](https://www.ons.gov.uk/releases/uklabourmarketdecember2026)
+và [đánh giá chất lượng](https://www.ons.gov.uk/releases/uklabourmarketstatisticsquarterlyqualityassessmentdecember2026).
+Chỉ loại khỏi GET và báo cáo ba ID đã xác minh còn trỏ đúng URL đánh giá chất lượng.
+Giữ cả hai bộ trong DB, xem provenance->>'excluded_reason'. Không suy rộng theo tên hoặc giờ.
+Khi nguồn sửa URL, lần refresh kế tiếp bỏ đánh dấu.
 
 ## Đối soát và chuyển nguồn
 

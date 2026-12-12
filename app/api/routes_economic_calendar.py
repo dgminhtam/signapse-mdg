@@ -36,9 +36,9 @@ class EconomicCalendarEventResponse(BaseModel):
     key: str = Field(
         description="Stable type:external_event_id with mt5:occurrenceId or fc:eventId."
     )
-    type: str = Field(description="Macro events use FOREX; other categories retain legacy data.")
+    type: str = Field(description="Macro releases and speeches use FOREX. Token events use CRYPTO.")
     name: str = Field(description="Upstream event name.")
-    currency: str | None = Field(description="Normalized upstream currency; null when unavailable.")
+    currency: str | None = Field(description="Currency or CRYPTO asset ticker, nullable.")
     impact: str | None = Field(description="Upstream impact label; null when unavailable.")
     scheduled_at: UtcTimestamp = Field(description="Scheduled event time in UTC.")
     actual: str | None = Field(description="Reported actual value as upstream text, nullable.")

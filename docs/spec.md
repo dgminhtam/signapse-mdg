@@ -541,6 +541,10 @@ Semantics:
   Finance Calendar selects only `FOREX:fc:<id>` for FOREX. Other types retain readable
   legacy rows. Switching hides the other FOREX namespace without rewriting history.
   No automatic joins. [Mapping, attribution and cutover requirements](finance-calendar.md).
+- Finance Calendar uses a 30-day UTC lookahead by default (FINANCE_CALENDAR_LOOKAHEAD_DAYS).
+  Its single traversal includes timed central bank speeches as FOREX and single-token BTC/ETH
+  events as CRYPTO, using the ticker as currency and CRYPTO:fc:<id> as key. MT5 keeps seven days.
+  Reviewed ONS quality-assessment misclassifications are retained internally and excluded from GET.
 - Finance Calendar uses exact schedule instants, scalar consensus and reported actual,
   with source units. Prior can reflect the current vintage. Explicit matched revisions
   are separated when available. Null incoming figures preserve recorded figures.

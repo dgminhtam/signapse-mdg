@@ -21,6 +21,7 @@ SELECT external_event_id, name, currency, impact, scheduled_at, forecast, previo
        first_seen_at > scheduled_at AS late_start
 FROM economic_calendar_events
 WHERE external_event_id LIKE 'fc:%' AND scheduled_at >= :start AND scheduled_at < :end
+  AND provenance->>'excluded_reason' IS NULL
   AND provenance->>'status' IS DISTINCT FROM 'cancelled'
 ORDER BY scheduled_at, external_event_id
 """

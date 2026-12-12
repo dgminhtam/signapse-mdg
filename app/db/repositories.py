@@ -247,6 +247,7 @@ class PostgresEconomicCalendarRepository:
             statement = statement.where(
                 or_(model.calendar_type != "FOREX", finance),
                 model.provenance["status"].astext.is_distinct_from("cancelled"),
+                model.provenance["excluded_reason"].astext.is_(None),
             )
         else:
             statement = statement.where(~finance)

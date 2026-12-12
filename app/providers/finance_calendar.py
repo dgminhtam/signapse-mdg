@@ -111,7 +111,20 @@ def _previous(row: Row, unit: object) -> tuple[str | None, str | None]:
 def normalize_event(
     row: Row, attribution: object, observed: datetime
 ) -> EconomicCalendarFetchedEvent | None:
-    if row["category"] not in {"economic-indicators", "central-banks-monetary-policy"}:
+    currency: str | None
+    crypto = row["category"] == "crypto"
+    if crypto:
+        symbols = {_text(a["symbol"]).upper() for a in row.get("assets", [])}
+        if len(symbols) != 1 or not symbols <= {"BTC", "ETH"}:
+            return None
+        currency = symbols.pop()
+    elif row["category"] in {
+        "economic-indicators",
+        "central-banks-monetary-policy",
+        "central-bank-speeches",
+    }:
+        currency = CURRENCIES.get(row.get("country") or "")
+    else:
         return None
     raw = row["release_at_utc"]
     if raw is None or row.get("time_precision") not in {None, "minute", "second"}:
@@ -153,6 +166,21 @@ def normalize_event(
         if row.get(key) is not None
     }
     provenance["attribution"] = attribution
+    provenance["category"] = row["category"]
+    if crypto:
+        provenance["assets"] = row["assets"]
+    # The ONS quality assessment is a separate publication, not a second labour release.
+    provenance["excluded_reason"] = (
+        "ONS_QUALITY_ASSESSMENT"
+        if row["id"]
+        in {"ons-2c19c86993bf550caabc", "ons-91e094466c138aed4241", "ons-e594e72e84346ab2caf8"}
+        and row.get("source_url")
+        == (
+            "https://www.ons.gov.uk/releases/"
+            "uklabourmarketstatisticsquarterlyqualityassessmentdecember2026"
+        )
+        else None
+    )
     for obs in row.get("observations", []):
         provenance["observation_" + _text(obs["role"])] = {
             k: v
@@ -161,11 +189,11 @@ def normalize_event(
             or k in {"metric_id", "reference_period", "unit", "source_role"}
         }
     return EconomicCalendarFetchedEvent(
-        calendar_type="FOREX",
+        calendar_type="CRYPTO" if crypto else "FOREX",
         external_event_id="fc:" + _text(row["id"]),
         name=_text(row["name"]),
         scheduled_at=scheduled.astimezone(UTC),
-        currency=CURRENCIES.get(row.get("country") or ""),
+        currency=currency,
         impact=impact.upper() if impact in {"high", "medium", "low"} else None,
         actual=actual,
         forecast=forecast,
@@ -257,6 +285,7 @@ class FinanceCalendarProvider:
     async def fetch_events(
         self, calendar_type: str, start: datetime, end: datetime
     ) -> list[EconomicCalendarFetchedEvent]:
+        # One macro-window request also carries crypto. No second upstream traversal.
         if calendar_type != "FOREX":
             raise ValueError("Only FOREX is supported")
         if time.monotonic() < self._resume:

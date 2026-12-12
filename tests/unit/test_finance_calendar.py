@@ -45,6 +45,46 @@ def page(rows, total):
     )
 
 
+async def test_one_rolling_batch_for_macro_speeches_and_crypto():
+    rows = [
+        dict(pending, id="fed", category="central-bank-speeches"),
+        dict(
+            pending,
+            id="btc",
+            category="crypto",
+            country=None,
+            assets=[{"symbol": "BTC"}],
+            impact=None,
+        ),
+        dict(pending, id="eth", category="crypto", country=None, assets=[{"symbol": "ETH"}]),
+        dict(pending, id="other", category="crypto", assets=[{"symbol": "AAVE"}]),
+    ]
+    calls = []
+
+    def respond(req):
+        calls.append(req)
+        payload = page(rows, len(rows)).json()
+        assert req.url.params["to"] == "2027-01-09"
+        return httpx.Response(200, json={**payload, "to": "2027-01-09"})
+
+    repo = AsyncMock()
+    service = EconomicCalendarRefreshService(
+        provider(respond),
+        repo,
+        clock=lambda: start.replace(day=10),
+        lookahead_days=Settings().finance_calendar_lookahead_days,
+    )
+    await service.refresh()
+    assert len(calls) == 1
+    events = repo.upsert_events.await_args.args[0]
+    assert [(e.calendar_type, e.currency) for e in events] == [
+        ("FOREX", "USD"),
+        ("CRYPTO", "BTC"),
+        ("CRYPTO", "ETH"),
+    ]
+    assert events[1].impact is None and events[1].external_event_id == "fc:btc"
+
+
 def test_configuration():
     assert Settings(economic_calendar_provider="mt5").economic_calendar_provider == "mt5"
     with pytest.raises(ValidationError, match="FINANCE_CALENDAR_API_KEY"):

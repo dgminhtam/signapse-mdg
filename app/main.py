@@ -49,6 +49,7 @@ from app.providers.yfinance_market_data_stream import (
     build_yfinance_market_data_stream_provider,
 )
 from app.services.economic_calendar_refresh import (
+    LOOKAHEAD_DAYS,
     EconomicCalendarFetchCronjob,
     EconomicCalendarRefreshService,
 )
@@ -89,6 +90,11 @@ async def lifespan(application: FastAPI) -> AsyncIterator[None]:
             EconomicCalendarFetchCronjob(
                 EconomicCalendarRefreshService(
                     provider=source,
+                    lookahead_days=(
+                        settings.finance_calendar_lookahead_days
+                        if calendar is None
+                        else LOOKAHEAD_DAYS
+                    ),
                     repository=PostgresEconomicCalendarRepository(database[1]),
                     provider_name="FINANCE_CALENDAR" if calendar is None else "MT5_CALENDAR",
                 ),
