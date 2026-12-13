@@ -37,16 +37,18 @@ uv run pytest -q -s tests/unit/test_sign_811_replay.py
 
 Input cố định: `XAU/USD`, provider `XAUUSD`, timeframe `1d`, count 75 backward, `to=2007-08-13T21:00:00Z`, clock cố định năm 2026, scan budget 10.000. Fixture tạo 75 open D1 theo `BrokerCandleSchedule`; DB chứa 24 open gần cutoff; peer MT5 trả 75, 45 hoặc 0 bar, hoặc không trả lời ở page thứ hai. Bar raw được đổi từ broker wall time sang UTC bằng đúng adapter hiện hành.
 
-| Đối chứng | Cache | DB fixture | MT5/RATES | Kết quả thực tế |
+| Đối chứng | Cache | DB fixture | MT5/RATES | Mong đợi và kết quả thực tế |
 |---|---:|---|---|---|
-| Đủ dữ liệu | Miss, 0.005 ms | 24 rows, `db_ms=0.007` | 1 RPC; 75 rows; broker reply 0.226 ms; provider stage 1.709 ms | 75 open phân biệt, tăng dần, `stop_reason=target`; bounds `2007-05-30T21:00Z`–`2007-08-12T21:00Z` |
-| Thiếu, có 45 bar | Miss, 0.004 ms | 24 rows ở page đầu, 15 page sau rỗng; tổng in-memory read 0.040 ms, service `db_ms=0.064` | 16 RPC; page đầu 45 rows (0.151 ms), 15 page rỗng (0.028–0.043 ms); provider stage 3.725 ms | 24 DB open trùng 24 trong 45 MT5 open: **45 unique**. Trả đủ 45 theo thứ tự, không trùng; `stop_reason=scan_budget`. Bounds trả `2007-06-29T21:00Z`–`2007-08-12T21:00Z` |
-| Page rỗng, chưa xác nhận hết lịch sử | Miss, 0.003 ms | 24 rows, 14 page sau rỗng; service `db_ms=0.056` | 15 RPC đều trả `OK`/0 bar; provider stage 2.697 ms | Vẫn trả 24 DB rows; scan 10.000 slot đến `scan_budget`, không xác nhận exhausted. Các query cuối đã lùi tới 1980 |
-| Timeout sau page partial | Miss, 0.003 ms | Page đầu đọc 24 rows; page thứ hai đọc 0; service `db_ms=0.007` | Page đầu trả 45 rows trong 0.137 ms. Page thứ hai không trả lời trong 50 ms; adapter stage tổng 51.356 ms | Adapter ném `INVALID_RESPONSE`, `retryable=True`; service ném lỗi, không trả `CandleResult` dù đã gộp 45 unique rows. HTTP handler hiện hành ánh xạ loại lỗi này thành 503 |
+| Đủ dữ liệu | Miss, 0.005 ms | 24 rows; repository read 0.004 ms, service DB stage 0.006 ms | 1 RPC trả 75 bars; reply 0.229 ms, adapter call 1.305 ms, service provider stage 1.687 ms | **Mong đợi:** đủ 75 open phân biệt theo thứ tự, dừng ở `target`. **Thực tế:** 75 open tăng dần, `stop_reason=target`; bounds `2007-05-30T21:00Z`–`2007-08-12T21:00Z`. |
+| Thiếu, có 45 bar | Miss, 0.004 ms | 24 rows ở page đầu, 15 page sau rỗng; tổng repository read 0.038 ms, service DB stage 0.062 ms | 16 RPC; page đầu trả 45 bars trong 0.188 ms; 15 page rỗng; provider stage 3.741 ms | **Mong đợi:** trả phần còn lại có sẵn đúng thứ tự, không trùng; không timeout chỉ vì chưa đủ 75. **Thực tế:** 24 DB open trùng 24 trong 45 MT5 open, còn **45 unique**; trả đủ 45 theo thứ tự, không trùng; `stop_reason=scan_budget`. Bounds `2007-06-29T21:00Z`–`2007-08-12T21:00Z`. |
+| Page rỗng, chưa xác nhận hết lịch sử | Miss, 0.003 ms | 24 rows, 14 page sau rỗng; repository read 0.033 ms, service DB stage 0.054 ms | 15 RPC đều trả `OK`/0 bar; provider stage 2.478 ms | **Mong đợi:** giữ 24 rows, không đánh dấu hết lịch sử chỉ từ page rỗng; tiếp tục đến điều kiện dừng. **Thực tế:** trả 24 DB rows, bounds `2007-07-20T21:00Z`–`2007-08-12T21:00Z`; scan 10.000 slot đến `scan_budget`, không xác nhận exhausted. Query cuối lùi tới 1980. |
+| Timeout sau page partial | Miss, 0.003 ms | Page đầu đọc 24 rows, page thứ hai đọc 0; repository read 0.005 ms, service DB stage 0.007 ms | Page đầu trả 45 bars trong 0.153 ms; page hai không trả lời đến timeout mô phỏng 50 ms; provider stage 51.375 ms | **Mong đợi:** lỗi provider có thể retry, không báo hết lịch sử và không trả thành công phần partial. **Thực tế:** adapter ném `INVALID_RESPONSE`, `retryable=True`; service không trả `CandleResult` dù đã gộp 45 unique rows trong bounds `2007-06-29T21:00Z`–`2007-08-12T21:00Z`; HTTP handler ánh xạ loại lỗi này thành 503. |
+
+Trong đối chứng page rỗng, 15 phản hồi RATES trên peer localhost đều là `OK` với 0 bar. Thời gian từng reply theo thứ tự request #1–#15 là **0.030, 0.028, 0.028, 0.027, 0.037, 0.028, 0.028, 0.028, 0.027, 0.029, 0.031, 0.031, 0.028, 0.028, 0.028 ms**. Đây là thời gian phản hồi của fixture localhost, không phải latency MT5 thật. Cache/DB/provider stage cho đối chứng này lần lượt là 0.003/0.054/2.478 ms; adapter tổng cộng 15 RPC.
 
 Khoảng query đầu tiên của adapter trong replay là broker wall `2007-05-31 00:00`–`2007-08-14 00:00`, tương ứng UTC `[2007-05-30T21:00Z, 2007-08-13T21:00Z)`. Trong timeout control, RPC thứ hai là broker wall `2007-05-01 00:00`–`2007-05-31 00:00`; fake peer không trả lời tại đây. Đây là điều kiện do test đặt, không phải bằng chứng RPC thứ hai của incident thật đã timeout.
 
-`candle_count_completed.returned_rows=45` trong timeout control là số đã gộp trước khi exception thoát, không phải số candle gửi trong HTTP response. Log còn ghi `provider_call_count=1` dù adapter đã được gọi 2 lần: bộ đếm chỉ tăng sau khi `_load_page` trả thành công. `persisted_rows=24` trong case này đến từ page đầu; DB page thứ hai trả 0 row. Cache lookup không được log hiện tại; các số cache trong bảng do test đo trực tiếp.
+`candle_count_completed.returned_rows=45` trong timeout control là số đã gộp trước khi exception thoát, không phải số candle gửi trong HTTP response. Log còn ghi `provider_call_count=1` dù adapter đã được gọi 2 lần: bộ đếm chỉ tăng sau khi `_load_page` trả thành công. `persisted_rows=24` trong case này đến từ page đầu; DB page thứ hai trả 0 row. Cache lookup không được log hiện tại; các số cache trong bảng do test đo trực tiếp. Các thời lượng là đo cục bộ trong lần chạy lặp lại trên task branch `56a3721`; chỉ fixture/replay code và báo cáo được thêm ở nhánh này, còn source sản phẩm được khảo sát là revision `0806bd0`.
 
 ## Đối chiếu yêu cầu và giới hạn
 
@@ -73,7 +75,7 @@ Sau khi có trace, lặp lại cùng bốn đối chứng bằng fixture chứa 
 ## Kiểm tra cục bộ
 
 - `uv sync --locked` — hoàn tất; 94 packages resolved, 92 checked.
-- `uv run pytest -q -s tests/unit/test_sign_811_replay.py` — 4 passed. Replay uses a 50 ms timeout only to keep the no-response control quick; production default is 15 seconds.
+- `uv run pytest -q -s tests/unit/test_sign_811_replay.py` trên task branch `56a3721` — 4 passed, 1 dependency deprecation warning; log in ra 15 RATES reply timings của empty-page control ở trên. Replay dùng timeout 50 ms chỉ để làm nhanh đối chứng no-response; mặc định production là 15 giây.
 - Existing count/MT5/API controls — 6 passed, gồm partial result, empty-page expansion, provider-failure diagnostics, late RPC reply và HTTP 503 sanitization.
 - `uv run ruff check .` — passed.
 - `uv run ruff format --check .` — passed; 171 files formatted.
