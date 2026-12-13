@@ -52,10 +52,21 @@ Khoảng query đầu tiên của adapter trong replay là broker wall `2007-05-
 
 `candle_count_completed.returned_rows=45` trong timeout control là số đã gộp trước khi exception thoát, không phải số candle gửi trong HTTP response. Log còn ghi `provider_call_count=1` dù adapter đã được gọi 2 lần: bộ đếm chỉ tăng sau khi `_load_page` trả thành công. `persisted_rows=24` trong case này đến từ page đầu; DB page thứ hai trả 0 row. Cache lookup không được log hiện tại; các số cache trong bảng do test đo trực tiếp. Thời lượng trên được ghi trong lần chạy replay ở task branch revision `86286f99abf094d3d7d9513a983246e448d4022c`; chỉ fixture/replay code và báo cáo được thêm ở nhánh này, còn source sản phẩm được khảo sát là revision `0806bd048ba8d82a1ca4bcf34ecde951f40a2f16`.
 
+## Giả thuyết incident và phép phân biệt
+
+| Hạng | Giả thuyết | Dấu hiệu phân biệt dự đoán | Kết quả hiện có |
+|---|---|---|---|
+| 1 | Sau page trả partial, một RATES cũ hơn bị MT5 giữ pending hoặc liên tục trả `LOADING` đến deadline. | Trace cùng request ID có RATES đã gửi nhưng không có kết quả `OK` cuối cùng trước 15 giây, hoặc có các lần `LOADING` lặp lại. | Replay đặt peer không trả lời ở RATES thứ hai: adapter hết timeout 50 ms và service ném `INVALID_RESPONSE`, `retryable=True`. Route code và API control hiện có xác nhận lỗi được ánh xạ thành 503. Điều này chứng minh đường lỗi có thể xảy ra, không chứng minh incident đã kẹt ở RATES thứ hai. |
+| 2 | Deadline hết khi chờ `_rpc_lock`, trước khi call phát RATES. | Không có frame RATES cho call bị lỗi; một call khác giữ lock trong khoảng chờ. | Mã đặt cả việc lấy lock và chờ provider dưới cùng deadline 15 giây. Replay không tạo lock contention; incident thiếu dấu mốc chờ lock và thời điểm gửi RATES. |
+| 3 | Query, mapping asset hoặc chuẩn hóa giờ broker khác fixture làm số open phân biệt thấp hơn 75 và phát sinh thêm page. | Query runtime cùng mapping và tập openTime đã chuẩn hóa cho thấy page/overlap khác giả lập. | Fixture 24 DB + 45 MT5 cố ý chồng 24 open nên chỉ có 45 unique. Bug chỉ ghi tổng số 24/45, không có openTime hoặc query thô; overlap incident chưa biết. |
+| 4 | MT5 đã tới biên lịch sử thật sau 45 bar. | Cần tín hiệu/biên kết thúc lịch sử được vận hành xác nhận; các page cuối trả nhanh và count scan dừng partial thay vì timeout. | Adapter không có exhaustion marker. Replay `OK`/0 bar trả 24 DB rows rồi dừng `scan_budget`; không phát sinh 503 và cũng không xác nhận hết lịch sử. |
+
+Chưa có phép kiểm nào trong hồ sơ phân biệt được nguyên nhân của bốn timeout live. Kết luận chỉ xác định vị trí deadline trong mã và hành vi của đối chứng cô lập; cần trace runtime để chọn giữa giả thuyết 1, 2 và sai khác đầu vào ở giả thuyết 3.
+
 ## Đối chiếu yêu cầu và giới hạn
 
 - **SIGN-121 AC-3:** local control xác nhận partial trả đúng thứ tự, không trùng khi các RATES còn lại phản hồi. Khi lỗi provider xảy ra sau partial, API giữ all-or-error và trả 503; chưa kiểm tra UI có giữ nến cũ hoặc retry giữ context hay không.
-- **SIGN-121 AC-5:** provider error được phân biệt với partial/empty trong backend và ánh xạ 503. Adapter đánh dấu exception retryable nội bộ, nhưng response body không phơi bày cờ này.
+- **SIGN-121 AC-5 (UI): chưa xác minh.** AC-5 yêu cầu phân biệt initial loading, không có nến, lỗi và thiếu quyền; retry giữ context; lỗi hoặc độ trễ annotation/calendar không làm mất nến hợp lệ. Replay xác nhận exception provider là retryable; mã route và API control hiện có xác nhận lỗi ánh xạ thành 503. Các kiểm tra này không đánh giá trạng thái UI, giữ context hay nến. Response body cũng không phơi bày cờ `retryable`.
 - **Exhaustion thật:** chưa xác minh được. Provider interface không có exhaustion marker; empty pages trong test chỉ tạo `scan_budget`. Không suy exhaustion từ timeout, empty page đơn lẻ hoặc scan budget.
 - **Incident SIGN-807:** Jira ghi DB 24 rows, MT5 quan sát 45 bars và 4 response 503 khoảng 15 giây. Không có timestamp thô để tính overlap thật, số unique sau chuẩn hóa, hay RATES count/status mỗi request. Replay chứng minh 24+45 có thể chỉ là 45 unique nếu overlap đủ 24; không khẳng định overlap thực tế như vậy.
 - **Version:** source khảo sát là `0806bd0…`; build được báo là UI. Chưa ghép được MDG runtime revision với request ID. Chưa thể quy kết lỗi cho code hiện hành hay thay đổi sau build báo lỗi.
@@ -78,6 +89,7 @@ Sau khi có trace, lặp lại cùng bốn đối chứng bằng fixture chứa 
 
 - `uv sync --locked` — hoàn tất; 94 packages resolved, 92 checked.
 - `uv run pytest -q -s tests/unit/test_sign_811_replay.py` trên task branch `86286f99abf094d3d7d9513a983246e448d4022c` — 4 passed, 1 NumPy dependency deprecation warning. Log ghi cache/DB/adapter/service/RATES cho đủ bốn control; timeout 50 ms chỉ để làm nhanh đối chứng no-response, trong khi mặc định production là 15 giây.
+- Cùng lệnh replay chạy lại trên working tree dựa trên task branch head `e66fa2bde86dcfc8ab1129b32a16c41fec773fa6`, sau khi rà soát — 4 passed, 1 warning trong 0.54 giây. Kết quả lặp lại bốn outcome trước đó; đây không phải kiểm tra runtime incident, exhaustion thật hoặc lock contention.
 - Existing count/MT5/API controls — 6 passed, gồm partial result, empty-page expansion, provider-failure diagnostics, late RPC reply và HTTP 503 sanitization.
 - `uv run ruff check .` — passed.
 - `uv run ruff format --check .` — passed; 171 files already formatted.
