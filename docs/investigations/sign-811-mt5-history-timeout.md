@@ -80,5 +80,6 @@ Sau khi có trace, lặp lại cùng bốn đối chứng bằng fixture chứa 
 - `uv run ruff check .` — passed.
 - `uv run ruff format --check .` — passed; 171 files formatted.
 - `uv run mypy app` — passed; 68 source files.
-- `uv run pytest -q` — 689 passed, 54 skipped, 42 dependency deprecation warnings. Các PostgreSQL integration tests bị skip vì `TEST_DATABASE_URL` không được cấu hình.
-- Chưa chạy MDG dev CI image/PostgreSQL checks hoặc QA Retest; chưa sửa product code/API, deploy hoặc dữ liệu dùng chung.
+- `uv run pytest -q` — 689 passed, 54 skipped, 42 dependency deprecation warnings. Các PostgreSQL integration tests bị skip cục bộ vì `TEST_DATABASE_URL` không được cấu hình.
+- MDG dev CI tại head `1e401d565c917c7fecdd5792654d7aa3dbc4633e` — `check` passed, gồm kiểm tra runtime image với database cô lập; publish và deploy bị skip. [Run 49120506376](https://github.com/dgminhtam/signapse-mdg/actions/runs/49120506376).
+- Chưa chạy QA Retest; chưa sửa product code/API hoặc dữ liệu dùng chung.
