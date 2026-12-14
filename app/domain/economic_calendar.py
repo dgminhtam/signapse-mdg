@@ -76,6 +76,10 @@ class EconomicCalendarResult:
 
 
 class EconomicCalendarRepository(Protocol):
+    async def changes(
+        self, after: int, limit: int
+    ) -> tuple[list[EconomicCalendarEvent], int, bool]: ...
+
     async def list_events(
         self,
         request: EconomicCalendarRequest,

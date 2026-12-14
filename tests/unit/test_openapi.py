@@ -25,6 +25,7 @@ async def client(application: FastAPI) -> AsyncIterator[AsyncClient]:
 @pytest.mark.parametrize(
     ("path", "query_names", "required", "statuses"),
     [
+        ("/v1/economic-calendar/changes", {"after", "limit"}, set(), {"200", "400", "503", "500"}),
         ("/health", set(), set(), {"200", "500"}),
         ("/ready", set(), set(), {"200", "503", "500"}),
         ("/v1/symbols", set(), set(), {"200", "503", "500"}),

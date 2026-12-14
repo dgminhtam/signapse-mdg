@@ -186,6 +186,9 @@ class CalendarDelivery(Base):
 
 class EconomicCalendarEventModel(Base):
     __tablename__ = "economic_calendar_events"
+    change_id: Mapped[int] = mapped_column(
+        BigInteger, unique=True, server_default=text("nextval('calendar_change_seq')")
+    )
     __table_args__ = (
         CheckConstraint(
             "calendar_type IN ('FOREX', 'METALS', 'ENERGY', 'CRYPTO')",

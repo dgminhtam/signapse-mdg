@@ -241,3 +241,27 @@ async def _insert_event(
             "scheduled_at": scheduled_at,
         },
     )
+
+
+async def test_change_cursor_covers_history_and_only_material_changes(
+    database_engine: AsyncEngine,
+) -> None:
+    async with database_engine.begin() as connection:
+        for year in (2000, 2030):
+            await _insert_event(
+                connection, "FOREX", str(year), "USD", "HIGH", datetime(year, 1, 1, tzinfo=UTC)
+            )
+    repo = PostgresEconomicCalendarRepository(async_sessionmaker(database_engine))
+    first, cursor, more = await repo.changes(0, 1)
+    assert more and first[0].external_event_id == "2000"
+    second, cursor, more = await repo.changes(cursor, 1)
+    assert not more and second[0].external_event_id == "2030"
+    async with database_engine.begin() as connection:
+        await connection.execute(text("UPDATE economic_calendar_events SET last_seen_at = now()"))
+    assert await repo.changes(cursor, 1) == ([], cursor, False)
+    async with database_engine.begin() as connection:
+        await connection.execute(
+            text("UPDATE economic_calendar_events SET actual='42' WHERE external_event_id='2000'")
+        )
+    changed, new_cursor, more = await repo.changes(cursor, 1)
+    assert not more and new_cursor > cursor and [e.actual for e in changed] == ["42"]

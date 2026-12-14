@@ -35,7 +35,7 @@ def parse_economic_calendar_request(
         types=types,
         currencies=_parse_csv(raw_currencies, "INVALID_CURRENCIES", normalize=True),
         impact=_parse_csv(raw_impact, "INVALID_IMPACT", normalize=True),
-        limit=_parse_limit(raw_limit),
+        limit=parse_limit(raw_limit),
     )
 
 
@@ -86,7 +86,7 @@ def _parse_csv(raw_value: str | None, code: str, *, normalize: bool) -> tuple[st
     return tuple(values)
 
 
-def _parse_limit(raw_value: str | None) -> int:
+def parse_limit(raw_value: str | None) -> int:
     if raw_value is None:
         return DEFAULT_LIMIT
     try:

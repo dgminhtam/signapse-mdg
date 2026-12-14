@@ -249,16 +249,7 @@ class PostgresEconomicCalendarRepository:
             )
             .limit(request.limit)
         )
-        model = EconomicCalendarEventModel
-        finance = model.external_event_id.startswith("fc:")
-        if self._provider == "finance_calendar":
-            statement = statement.where(
-                or_(model.calendar_type != "FOREX", finance),
-                model.provenance["status"].astext.is_distinct_from("cancelled"),
-                model.provenance["excluded_reason"].astext.is_(None),
-            )
-        else:
-            statement = statement.where(~finance)
+        statement = statement.where(self._visible())
         if request.types:
             statement = statement.where(EconomicCalendarEventModel.calendar_type.in_(request.types))
         if request.currencies:
@@ -276,6 +267,39 @@ class PostgresEconomicCalendarRepository:
                 **{"from": request.start, "to": request.end},
             )
         return [_to_economic_calendar_event(row) for row in rows]
+
+    def _visible(self) -> ColumnElement[bool]:
+        model = EconomicCalendarEventModel
+        finance = model.external_event_id.startswith("fc:")
+        if self._provider == "finance_calendar":
+            return and_(
+                or_(model.calendar_type != "FOREX", finance),
+                model.provenance["status"].astext.is_distinct_from("cancelled"),
+                model.provenance["excluded_reason"].astext.is_(None),
+            )
+        return ~finance
+
+    async def changes(
+        self, after: int, limit: int
+    ) -> tuple[list[EconomicCalendarEvent], int, bool]:
+        model = EconomicCalendarEventModel
+        statement = (
+            select(model)
+            .where(self._visible(), model.change_id > after)
+            .order_by(model.change_id)
+            .limit(limit + 1)
+        )
+        try:
+            async with self._session_factory() as session:
+                rows = (await session.scalars(statement)).all()
+        except SQLAlchemyError as exc:
+            _raise_database_failure(exc, operation="economic_calendar.changes", write=False)
+        page = rows[:limit]
+        return (
+            [_to_economic_calendar_event(row) for row in page],
+            page[-1].change_id if page else after,
+            len(rows) > limit,
+        )
 
     async def upsert_events(self, events: list[EconomicCalendarFetchedEvent]) -> None:
         if not events:

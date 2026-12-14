@@ -976,3 +976,7 @@ records it in PostgreSQL before acknowledging it. A worker coalesces receipts, w
 an in-flight refresh and runs the normal refresh. Event writes and pending notifications
 commit together. A second worker delivers authenticated notifications and retries independently.
 A lightweight change probe and the full refresh remain on MDG. See [operations](finance-calendar.md).
+
+## Đồng bộ lịch với BE
+
+Trigger PostgreSQL cấp số tăng dần khi thêm hoặc đổi nội dung sự kiện. Khóa giao dịch trước lệnh ghi giữ thứ tự commit. Chỉ cập nhật last_seen_at không đổi mốc. BE upsert theo key và lưu cursor sau khi thành công, kể cả khi lấy bù lúc khởi động.

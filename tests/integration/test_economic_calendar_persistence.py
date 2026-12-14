@@ -49,6 +49,7 @@ async def test_economic_calendar_migration_has_expected_schema(
     assert "economic_calendar_events" in table_names
     assert set(columns) == {
         "provenance",
+        "change_id",
         "first_actual_seen_at",
         "id",
         "calendar_type",
@@ -123,6 +124,7 @@ def test_economic_calendar_model_matches_table_contract() -> None:
     assert table.name == "economic_calendar_events"
     assert set(table.c.keys()) == {
         "provenance",
+        "change_id",
         "first_actual_seen_at",
         "id",
         "calendar_type",
