@@ -1,3 +1,4 @@
+import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
@@ -13,6 +14,7 @@ from app.api.errors import (
     unexpected_error_handler,
 )
 from app.api.openapi import INTERNAL_ERROR_RESPONSE, configure_openapi
+from app.api.routes_calendar_webhook import router as calendar_webhook_router
 from app.api.routes_candles import router as candles_router
 from app.api.routes_economic_calendar import router as economic_calendar_router
 from app.api.routes_health import router as health_router
@@ -26,6 +28,7 @@ from app.core.cronjob import CronjobManager
 from app.core.observability import DiagnosticContextMiddleware, configure_logging
 from app.db.repositories import PostgresEconomicCalendarRepository, PostgresSymbolRepository
 from app.db.session import build_session_factory
+from app.domain.economic_calendar import EconomicCalendarProvider
 from app.domain.errors import (
     CandleRequestError,
     DatabaseUnavailableError,
@@ -37,6 +40,7 @@ from app.domain.errors import (
 from app.domain.streams import MarketStreamProvider
 from app.providers.binance_spot import BinanceTickSizes
 from app.providers.binance_spot_stream import build_binance_spot_stream_provider
+from app.providers.finance_calendar import FinanceCalendarProvider
 from app.providers.mt5 import PROVIDER as MT5_PROVIDER
 from app.providers.mt5 import MT5Provider
 from app.providers.mt5_calendar import MT5CalendarProvider
@@ -46,7 +50,10 @@ from app.providers.twelvedata_market_data_stream import (
 from app.providers.yfinance_market_data_stream import (
     build_yfinance_market_data_stream_provider,
 )
+from app.services.calendar_push import CalendarPush
 from app.services.economic_calendar_refresh import (
+    LOOKAHEAD_DAYS,
+    CalendarChangeProbe,
     EconomicCalendarFetchCronjob,
     EconomicCalendarRefreshService,
 )
@@ -59,28 +66,68 @@ async def lifespan(application: FastAPI) -> AsyncIterator[None]:
     settings = get_settings()
     cronjob_manager = CronjobManager()
     database = build_session_factory(settings)
+    push: CalendarPush | None = None
     calendar: MT5CalendarProvider | None = None
     if database is not None and settings.economic_calendar_poll_seconds > 0:
-        if settings.mt5_token_file is None:
-            raise ValueError(
-                "Calendar refresh requires MT5_TOKEN_FILE; set poll seconds to 0 to disable"
+        source: EconomicCalendarProvider
+        if settings.economic_calendar_provider == "finance_calendar":
+            assert settings.finance_calendar_api_key is not None
+            source = FinanceCalendarProvider(
+                settings.finance_calendar_api_key,
+                settings.finance_calendar_base_url,
+                settings.provider_http_timeout_seconds,
             )
-        if settings.mt5_calendar_tcp_port == settings.mt5_tcp_port and settings.mt5_enabled:
-            raise ValueError("Quote and calendar listeners require separate ports")
-        calendar = MT5CalendarProvider(
-            token_file=settings.mt5_token_file,
-            host=settings.mt5_tcp_host,
-            port=settings.mt5_calendar_tcp_port,
-            timeout_seconds=settings.mt5_calendar_timeout_seconds,
+        else:
+            if settings.mt5_token_file is None:
+                raise ValueError(
+                    "Calendar refresh requires MT5_TOKEN_FILE; set poll seconds to 0 to disable"
+                )
+            if settings.mt5_calendar_tcp_port == settings.mt5_tcp_port and settings.mt5_enabled:
+                raise ValueError("Quote and calendar listeners require separate ports")
+            calendar = MT5CalendarProvider(
+                token_file=settings.mt5_token_file,
+                host=settings.mt5_tcp_host,
+                port=settings.mt5_calendar_tcp_port,
+                timeout_seconds=settings.mt5_calendar_timeout_seconds,
+            )
+            source = calendar
+        notifications = asyncio.Event() if settings.finance_calendar_webhook_secret else None
+        refresh = EconomicCalendarRefreshService(
+            provider=source,
+            lookahead_days=settings.finance_calendar_lookahead_days
+            if calendar is None
+            else LOOKAHEAD_DAYS,
+            repository=PostgresEconomicCalendarRepository(database[1], notifications=notifications),
+            provider_name="FINANCE_CALENDAR" if calendar is None else "MT5_CALENDAR",
         )
+        if notifications is not None:
+            assert (
+                settings.finance_calendar_webhook_secret
+                and settings.mdg_calendar_notification_secret
+            )
+            if (
+                isinstance(source, FinanceCalendarProvider)
+                and settings.finance_calendar_change_probe_seconds
+            ):
+                cronjob_manager.register(
+                    CalendarChangeProbe(
+                        refresh, source.has_changes, settings.finance_calendar_change_probe_seconds
+                    )
+                )
+            push = CalendarPush(
+                database[1],
+                refresh,
+                settings.finance_calendar_webhook_secret,
+                settings.mdg_calendar_notification_secret,
+                settings.calendar_notification_url,
+                notifications,
+            )
         cronjob_manager.register(
             EconomicCalendarFetchCronjob(
-                EconomicCalendarRefreshService(
-                    provider=calendar, repository=PostgresEconomicCalendarRepository(database[1])
-                ),
-                interval_seconds=settings.economic_calendar_poll_seconds,
+                refresh, interval_seconds=settings.economic_calendar_poll_seconds
             )
         )
+    application.state.calendar_push = push
     application.state.mt5_calendar_provider = calendar
     binance_provider = build_binance_spot_stream_provider(
         settings.binance_ws_base_url,
@@ -155,10 +202,14 @@ async def lifespan(application: FastAPI) -> AsyncIterator[None]:
             await manager.start()
         if calendar is not None:
             await calendar.start()
+        if push is not None:
+            push.start()
         await cronjob_manager.start()
         yield
     finally:
         await cronjob_manager.stop()
+        if push is not None:
+            await push.close()
         if calendar is not None:
             await calendar.close()
         await manager.stop()
@@ -207,6 +258,7 @@ def create_app() -> FastAPI:
     application.include_router(candles_router)
     application.include_router(historical_price_router)
     application.include_router(economic_calendar_router)
+    application.include_router(calendar_webhook_router)
     application.include_router(stream_router)
     configure_openapi(application, settings)
     return application

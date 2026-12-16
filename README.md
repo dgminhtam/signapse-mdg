@@ -304,6 +304,8 @@ response is self-contained and uses the process-local five-second forming-cache 
 
 Local MT5 transport experiment: [TCP smoke test and results](docs/mt5-tcp-smoke.md).
 Direct MT5 integration: [local runbook and verification](docs/mt5-local-integration.md).
+[Finance Calendar trial and safe provider switching](docs/finance-calendar.md).
+
 Native economic calendar: [local integration and verification](docs/mt5-calendar-integration.md).
 Fresh-machine MT5/MDG Compose bundle: [configuration and startup](docs/mt5-compose.md).
 Local MT5 CPU/RAM investigation: [measurements and remaining limits](docs/mt5-runtime-performance.md).

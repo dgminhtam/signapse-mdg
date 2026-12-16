@@ -25,6 +25,7 @@ async def client(application: FastAPI) -> AsyncIterator[AsyncClient]:
 @pytest.mark.parametrize(
     ("path", "query_names", "required", "statuses"),
     [
+        ("/v1/economic-calendar/changes", {"after", "limit"}, set(), {"200", "400", "503", "500"}),
         ("/health", set(), set(), {"200", "500"}),
         ("/ready", set(), set(), {"200", "503", "500"}),
         ("/v1/symbols", set(), set(), {"200", "503", "500"}),
@@ -173,8 +174,18 @@ async def test_calendar_csv_is_encoded_as_one_parameter(client: AsyncClient) -> 
 async def test_openapi_error_examples_keep_required_nullable_details(client: AsyncClient) -> None:
     contract = (await client.get("/openapi.json")).json()
     for item in contract["paths"].values():
-        for response in item["get"]["responses"].values():
-            example = response["content"]["application/json"].get("example", {})
+        for response in (r for op in item.values() for r in op["responses"].values()):
+            example = response.get("content", {}).get("application/json", {}).get("example", {})
             if "error" in example:
                 assert "details" in example["error"]
                 assert example["error"]["details"] is None
+
+
+async def test_webhook_openapi_and_disabled_state(client: AsyncClient):
+    path = "/v1/webhooks/finance-calendar"
+    spec = (await client.get("/openapi.json")).json()
+    operation = spec["paths"][path]["post"]
+    assert operation["security"] == [{"FinanceCalendarSignature": []}]
+    assert len([p for p in operation["parameters"] if p["required"]]) == 4
+    assert set(operation["responses"]) == {"204", "401", "413", "503", "500"}
+    assert (await client.post(path, json={})).status_code == 503

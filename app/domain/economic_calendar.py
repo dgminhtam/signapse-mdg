@@ -40,6 +40,8 @@ class EconomicCalendarFetchedEvent:
     revision_better_worse: str | None
     description: str | None = None
     news_url: str | None = None
+    provenance: dict[str, object] | None = None
+    actual_observed_at: datetime | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -74,6 +76,10 @@ class EconomicCalendarResult:
 
 
 class EconomicCalendarRepository(Protocol):
+    async def changes(
+        self, after: int, limit: int
+    ) -> tuple[list[EconomicCalendarEvent], int, bool]: ...
+
     async def list_events(
         self,
         request: EconomicCalendarRequest,

@@ -15,6 +15,7 @@ from sqlalchemy import (
     func,
     text,
 )
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base
@@ -168,8 +169,26 @@ class MarketDataCandleModel(Base):
     )
 
 
+class CalendarDelivery(Base):
+    __tablename__ = "calendar_deliveries"
+    __table_args__ = (
+        Index("ix_calendar_pending", "received_at", postgresql_where=text("delivered_at IS NULL")),
+    )
+    id: Mapped[str] = mapped_column(Text, primary_key=True)
+    fingerprint: Mapped[str | None] = mapped_column(Text, unique=True)
+    kind: Mapped[str] = mapped_column(Text)
+    received_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    refreshed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    delivered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
 class EconomicCalendarEventModel(Base):
     __tablename__ = "economic_calendar_events"
+    change_id: Mapped[int] = mapped_column(
+        BigInteger, unique=True, server_default=text("nextval('calendar_change_seq')")
+    )
     __table_args__ = (
         CheckConstraint(
             "calendar_type IN ('FOREX', 'METALS', 'ENERGY', 'CRYPTO')",
@@ -208,6 +227,8 @@ class EconomicCalendarEventModel(Base):
     revision_better_worse: Mapped[str | None] = mapped_column(Text, nullable=True)
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
     news_url: Mapped[str | None] = mapped_column(Text, nullable=True)
+    provenance: Mapped[dict[str, object] | None] = mapped_column(JSONB(none_as_null=True))
+    first_actual_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     enrichment_attempted_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True),
         nullable=True,

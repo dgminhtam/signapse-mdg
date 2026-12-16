@@ -15,15 +15,22 @@ from app.api.openapi import (
     query_parameter,
 )
 from app.api.serialization import format_datetime
+from app.core.config import get_settings
 from app.db.repositories import PostgresEconomicCalendarRepository
 from app.db.session import get_session_factory
-from app.domain.economic_calendar import EconomicCalendarRepository, EconomicCalendarResult
+from app.domain.economic_calendar import (
+    EconomicCalendarEvent,
+    EconomicCalendarRepository,
+    EconomicCalendarResult,
+)
+from app.domain.errors import EconomicCalendarRequestError
 from app.services.economic_calendar import (
     ALLOWED_TYPES,
     DEFAULT_LIMIT,
     MAX_LIMIT,
     EconomicCalendarService,
     parse_economic_calendar_request,
+    parse_limit,
 )
 
 router = APIRouter(prefix="/v1", tags=["economic-calendar"])
@@ -33,18 +40,18 @@ class EconomicCalendarEventResponse(BaseModel):
     model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True, extra="forbid")
 
     key: str = Field(
-        description="Stable type:external_event_id identifier; MT5 suffix is mt5:occurrenceId."
+        description="Stable type:external_event_id with mt5:occurrenceId or fc:eventId."
     )
-    type: str = Field(
-        description="MT5 macro events use FOREX; other categories retain legacy data."
-    )
+    type: str = Field(description="Macro releases and speeches use FOREX. Token events use CRYPTO.")
     name: str = Field(description="Upstream event name.")
-    currency: str | None = Field(description="Normalized upstream currency; null when unavailable.")
+    currency: str | None = Field(description="Currency or CRYPTO asset ticker, nullable.")
     impact: str | None = Field(description="Upstream impact label; null when unavailable.")
     scheduled_at: UtcTimestamp = Field(description="Scheduled event time in UTC.")
     actual: str | None = Field(description="Reported actual value as upstream text, nullable.")
     forecast: str | None = Field(description="Forecast value as upstream text, nullable.")
-    previous: str | None = Field(description="Previous value as upstream text, nullable.")
+    previous: str | None = Field(
+        description="Prior period at recorded vintage, nullable. Original print is not guaranteed."
+    )
     revision: str | None = Field(
         description="Revised previous value as text, nullable; not the MT5 revision counter."
     )
@@ -81,7 +88,9 @@ def get_economic_calendar_repository(
         Depends(get_session_factory),
     ],
 ) -> EconomicCalendarRepository:
-    return PostgresEconomicCalendarRepository(session_factory)
+    return PostgresEconomicCalendarRepository(
+        session_factory, provider=get_settings().economic_calendar_provider
+    )
 
 
 def get_economic_calendar_service(
@@ -97,7 +106,8 @@ def get_economic_calendar_service(
     "/economic-calendar",
     response_model=EconomicCalendarResponse,
     summary="Read persisted economic calendar events",
-    description="Reads persisted events only; does not query MT5 or trigger a refresh. "
+    description="Reads persisted events only; does not query providers or trigger a refresh. "
+    "FOREX uses the configured source. Switching sources changes the visible key namespace. "
     "Required UTC bounds satisfy from < to and select from <= scheduledAt < to. "
     "Events are ordered by scheduledAt, type and external event identifier (the suffix of key). "
     "CSV filters trim, uppercase, discard empty items and deduplicate; an explicitly empty "
@@ -191,27 +201,79 @@ def _to_response(result: EconomicCalendarResult) -> EconomicCalendarResponse:
         {
             "from": format_datetime(result.start),
             "to": format_datetime(result.end),
-            "events": [
-                EconomicCalendarEventResponse(
-                    key=f"{event.calendar_type}:{event.external_event_id}",
-                    type=event.calendar_type,
-                    name=event.name,
-                    currency=event.currency,
-                    impact=event.impact,
-                    scheduled_at=format_datetime(event.scheduled_at),
-                    actual=event.actual,
-                    forecast=event.forecast,
-                    previous=event.previous,
-                    revision=event.revision,
-                    actual_better_worse=event.actual_better_worse,
-                    revision_better_worse=event.revision_better_worse,
-                    description=event.description,
-                    news_url=event.news_url,
-                    first_seen_at=format_datetime(event.first_seen_at),
-                    last_seen_at=format_datetime(event.last_seen_at),
-                    last_changed_at=format_datetime(event.last_changed_at),
-                )
-                for event in result.events
-            ],
+            "events": [_event_response(event) for event in result.events],
         }
+    )
+
+
+def _event_response(event: EconomicCalendarEvent) -> EconomicCalendarEventResponse:
+    return EconomicCalendarEventResponse(
+        key=f"{event.calendar_type}:{event.external_event_id}",
+        type=event.calendar_type,
+        name=event.name,
+        currency=event.currency,
+        impact=event.impact,
+        scheduled_at=format_datetime(event.scheduled_at),
+        actual=event.actual,
+        forecast=event.forecast,
+        previous=event.previous,
+        revision=event.revision,
+        actual_better_worse=event.actual_better_worse,
+        revision_better_worse=event.revision_better_worse,
+        description=event.description,
+        news_url=event.news_url,
+        first_seen_at=format_datetime(event.first_seen_at),
+        last_seen_at=format_datetime(event.last_seen_at),
+        last_changed_at=format_datetime(event.last_changed_at),
+    )
+
+
+class CalendarChanges(BaseModel):
+    events: list[EconomicCalendarEventResponse]
+    cursor: int = Field(ge=0, description="Last change returned or input after for an empty page.")
+    hasMore: bool = Field(description="Read again with after=cursor while true.")
+
+
+@router.get(
+    "/economic-calendar/changes",
+    summary="Read calendar updates in commit order",
+    description="Start at zero for all currently visible events regardless of scheduled time. "
+    "Resume after the last successfully applied cursor. Returns the latest state per key, "
+    "without deletion records. Uses the same source visibility as /v1/economic-calendar. "
+    "Changes during traversal can repeat a key. Upsert by key. " + RAW_QUERY_DESCRIPTION,
+    openapi_extra={
+        "parameters": [
+            query_parameter(
+                "after",
+                "Exclusive change cursor, zero for initial sync.",
+                {"type": "integer", "minimum": 0, "maximum": 9223372036854775807, "default": 0},
+                example=0,
+            ),
+            query_parameter(
+                "limit",
+                "Maximum events per page.",
+                {"type": "integer", "minimum": 1, "maximum": MAX_LIMIT, "default": DEFAULT_LIMIT},
+                example=1000,
+            ),
+        ]
+    },
+    responses={
+        400: error_response(
+            "Invalid cursor or limit.", "INVALID_CURSOR", "Invalid calendar cursor."
+        ),
+        503: DATABASE_UNAVAILABLE_RESPONSE,
+    },
+)
+async def get_calendar_changes(
+    request: Request,
+    repository: Annotated[EconomicCalendarRepository, Depends(get_economic_calendar_repository)],
+) -> CalendarChanges:
+    raw = request.query_params.get("after", "0").strip()
+    if not raw.isascii() or not raw.isdecimal() or len(raw) > 19 or int(raw) > 9223372036854775807:
+        raise EconomicCalendarRequestError("INVALID_CURSOR", "Invalid calendar cursor.")
+    events, cursor, more = await repository.changes(
+        int(raw), parse_limit(request.query_params.get("limit"))
+    )
+    return CalendarChanges(
+        events=[_event_response(event) for event in events], cursor=cursor, hasMore=more
     )

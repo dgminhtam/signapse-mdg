@@ -8,6 +8,7 @@ dependencies = [
     "asyncpg==0.31.0",
     "binance-sdk-spot==9.2.0",
     "fastapi[standard-no-fastapi-cloud-cli]==0.137.2",
+    "httpx==0.28.1",
     "pandas-market-calendars==5.4.0",
     "pydantic==2.13.4",
     "pydantic-settings==2.14.1",
@@ -20,7 +21,6 @@ dependencies = [
 
 [dependency-groups]
 dev = [
-    "httpx==0.28.1",
     "mypy==2.1.0",
     "pytest==9.1.0",
     "pytest-asyncio==1.4.0",

@@ -104,6 +104,12 @@ def configure_openapi(application: FastAPI, settings: Settings) -> None:
             return application.openapi_schema
         schema = original_openapi()
         schema["x-build-revision"] = settings.source_revision.strip() or "unknown"
+        schema["components"].setdefault("securitySchemes", {})["FinanceCalendarSignature"] = {
+            "type": "apiKey",
+            "in": "header",
+            "name": "X-FC-Webhook-Signature",
+            "description": "HMAC-SHA256 signature of timestamp, a dot and exact request bytes.",
+        }
         for item in schema["paths"].values():
             for method, operation in item.items():
                 if method not in {
@@ -117,7 +123,7 @@ def configure_openapi(application: FastAPI, settings: Settings) -> None:
                     "trace",
                 }:
                     continue
-                operation["security"] = []
+                operation.setdefault("security", [])
                 operation.setdefault("parameters", []).append(
                     {
                         "name": REQUEST_ID_HEADER,
