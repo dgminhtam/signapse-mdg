@@ -19,6 +19,7 @@ from app.api.routes_candles import router as candles_router
 from app.api.routes_economic_calendar import router as economic_calendar_router
 from app.api.routes_health import router as health_router
 from app.api.routes_historical_price import router as historical_price_router
+from app.api.routes_monitoring import router as monitoring_router
 from app.api.routes_quotes import get_quote_cache
 from app.api.routes_quotes import router as quotes_router
 from app.api.routes_stream import router as stream_router
@@ -262,6 +263,7 @@ def create_app() -> FastAPI:
     application.include_router(economic_calendar_router)
     application.include_router(calendar_webhook_router)
     application.include_router(stream_router)
+    application.include_router(monitoring_router)
     configure_openapi(application, settings)
     return application
 

@@ -980,3 +980,9 @@ A lightweight change probe and the full refresh remain on MDG. See [operations](
 ## Đồng bộ lịch với BE
 
 Trigger PostgreSQL cấp số tăng dần khi thêm hoặc đổi nội dung sự kiện. Khóa giao dịch trước lệnh ghi giữ thứ tự commit. Chỉ cập nhật last_seen_at không đổi mốc. BE upsert theo key và lưu cursor sau khi thành công, kể cả khi lấy bù lúc khởi động.
+
+## Committed monitoring feed
+
+The authenticated MT5 adapter writes daily native-ms partitions under one locked
+stream row. The client must persist the generation with its sequence. Monitoring
+uses the same database for live reads and replay. See [protocol](monitoring.md).

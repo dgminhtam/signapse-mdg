@@ -4,21 +4,24 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
+from httpx import ASGITransport, AsyncClient
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
+from app.core.config import get_settings
 from app.db.monitoring import DAY, Journal
 from app.domain.monitoring import Gap, Tick
 from app.domain.mt5_time import to_broker_wall
 from app.domain.symbols import SupportedSymbol
+from app.main import create_app
 from app.providers.mt5 import PROVIDER, MT5Provider
 
 TRACE = json.loads(Path("docs/fixtures/monitoring-v1.json").read_text())
 NOW = datetime(2026, 12, 19, tzinfo=UTC)
 
 
-async def test_commit_and_recovery(database_engine, tmp_path):
+async def test_commit_and_recovery(database_engine, tmp_path, monkeypatch):
     factory = async_sessionmaker(database_engine)
     journal = Journal(factory)
     pages = [
@@ -87,6 +90,23 @@ async def test_commit_and_recovery(database_engine, tmp_path):
         assert ack == ["ACK", request[1], str(midnight.ms), "0"]
         async with factory() as db:
             assert await db.scalar(text("SELECT head FROM monitor_stream")) == 6
+        monkeypatch.setenv("MONITORING_TOKEN", "x" * 40)
+        get_settings.cache_clear()
+        async with AsyncClient(
+            transport=ASGITransport(app=create_app()), base_url="http://test/v1/monitoring/"
+        ) as http:
+            assert (await http.get("head")).status_code == 403
+            http.headers["Authorization"] = "Bearer " + "x" * 40
+            state = (await http.get("head")).json()
+            assert state["head"] == 6 and state["gap"] == "STALE"
+            assert (await http.put("interest?revision=0&enabled=true")).status_code == 200
+            assert (await http.put("interest?revision=0&enabled=false")).status_code == 409
+            replay = (await http.get("replay?generation=1&head=5&after=2&limit=2")).json()
+            assert [t["seq"] for t in replay["events"]] == [3, 4]
+            assert replay["head"] == 5
+            assert (await http.get("replay?generation=2&head=5&after=2")).json()[
+                "gap"
+            ] == "GENERATION"
         assert await journal.expire(datetime(2027, 1, 1, tzinfo=UTC)) == 5
         async with factory() as db:
             assert await db.scalar(text("SELECT first_seq FROM monitor_stream")) == 6

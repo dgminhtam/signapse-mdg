@@ -1012,3 +1012,7 @@ configured backend. GET /v1/economic-calendar remains a persisted read with its 
 ## Đồng bộ lịch với BE
 
 Đọc toàn bộ lịch đang công bố từ mốc 0, sau đó chỉ lấy sự kiện mới hoặc thay đổi. Không giới hạn ngày công bố, không phát bản ghi xóa. Giữ quy tắc hiển thị theo nguồn. Webhook báo BE đọc sau mốc đã lưu.
+
+## Monitoring v1
+
+See [monitoring contract](monitoring.md). The existing chart WebSocket stays unchanged.
