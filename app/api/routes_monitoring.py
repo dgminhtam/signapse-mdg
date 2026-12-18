@@ -3,7 +3,7 @@
 import asyncio
 import hmac
 from datetime import UTC, datetime
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, WebSocket, WebSocketDisconnect
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -60,6 +60,7 @@ class Page(BaseModel):
     interestRevision: int
     interested: bool
     events: list[Observation]
+    candleHeads: dict[str, int]
 
 
 async def read_page(
@@ -122,7 +123,16 @@ async def read_page(
             # P1 cold-start probe recovered additional ticks behind the anchor.
             # Keep observations available for audit without asserting continuity.
             gap = "UNVERIFIED_BASELINE"
+    heads = (
+        await db.execute(
+            text("""
+        SELECT frame,max(change_seq) FROM monitor_bar WHERE generation=:g GROUP BY frame
+    """),
+            dict(g=state.generation),
+        )
+    ).all()
     return Page(
+        candleHeads={row[0]: row[1] for row in heads},
         streamId=STREAM,
         generation=state.generation,
         head=end,
@@ -196,3 +206,67 @@ async def live(socket: WebSocket) -> None:
                 await asyncio.sleep(0.25)
     except WebSocketDisconnect, TimeoutError, OSError:
         return
+
+
+class NativeBar(BaseModel):
+    generation: int
+    frame: str
+    changeSequence: int
+    revision: int
+    openTime: datetime
+    endExclusive: datetime
+    fetchedAt: datetime
+    availableAt: datetime
+    open: str
+    high: str
+    low: str
+    close: str
+    volume: str
+    basis: Literal["MT5_NATIVE"]
+    complete: Literal[True]
+
+
+@router.get("/candles", dependencies=[Depends(require_token)])
+async def candles(
+    db: Session,
+    frame: Annotated[
+        Literal["1m", "5m", "15m", "1h"], Query(description="Native XAUUSD timeframe")
+    ],
+    generation: Annotated[int, Query(gt=0, description="Source generation")],
+    after: Annotated[int, Query(ge=0, description="Exclusive series change sequence")],
+    head: Annotated[int, Query(ge=0, description="Inclusive candleHeads watermark")],
+) -> list[NativeBar]:
+    """Read up to 500 committed native revisions in (after, head]. Never a forming bar."""
+    rows = (
+        await db.execute(
+            text("""
+        SELECT * FROM monitor_bar WHERE generation=:g AND frame=:f
+        AND change_seq>:a AND change_seq<=:h ORDER BY change_seq LIMIT 500
+    """),
+            dict(g=generation, f=frame, a=after, h=head),
+        )
+    ).all()
+    if after > head or [r.change_seq for r in rows] != list(
+        range(after + 1, min(head, after + 500) + 1)
+    ):
+        raise HTTPException(409, "Incomplete revision history")
+    return [
+        NativeBar(
+            generation=generation,
+            frame=frame,
+            changeSequence=r.change_seq,
+            revision=r.revision,
+            openTime=r.opened,
+            endExclusive=r.end_exclusive,
+            fetchedAt=r.fetched_at,
+            availableAt=r.available_at,
+            open=r.prices[0],
+            high=r.prices[1],
+            low=r.prices[2],
+            close=r.prices[3],
+            volume=r.prices[4],
+            basis="MT5_NATIVE",
+            complete=True,
+        )
+        for r in rows
+    ]

@@ -14,10 +14,13 @@ from uuid import uuid4
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
+from app.db.monitor_bars import FRAMES, append_bars
 from app.db.monitoring import Journal
 from app.domain.candles import Candle
 from app.domain.errors import ProviderUnavailableError
+from app.domain.market_sessions import ALWAYS_OPEN_SESSION
 from app.domain.monitoring import Gap, Tick
+from app.domain.mt5_schedule import BrokerCandleSchedule
 from app.domain.mt5_time import from_broker_wall, to_broker_wall
 from app.domain.quotes import ProviderQuoteBatch, Quote
 from app.domain.streams import (
@@ -28,7 +31,7 @@ from app.domain.streams import (
     StreamQuote,
 )
 from app.domain.symbols import SupportedSymbol
-from app.domain.timeframes import candle_close_time, get_timeframe
+from app.domain.timeframes import TIMEFRAMES, candle_close_time, get_timeframe
 from app.providers.normalization import parse_decimal
 
 PROVIDER = "MT5_VANTAGE_DEMO"
@@ -101,6 +104,7 @@ class MT5Provider:
         task = asyncio.current_task()
         if task is not None:
             self._clients.add(task)
+        bars: asyncio.Task[None] | None = None
         monitor: asyncio.Task[None] | None = None
         owned = False
         try:
@@ -147,6 +151,7 @@ class MT5Provider:
                     and self.symbols["XAUUSD"].symbol == "XAU/USD"
                 ):
                     monitor = asyncio.create_task(self._monitor(writer, self.journal))
+                    bars = asyncio.create_task(self._native_bars(self.journal))
                 else:
                     await self.journal.mark("SOURCE")
             while True:
@@ -181,6 +186,9 @@ class MT5Provider:
         ):
             logger.warning("MT5 connection closed: invalid frame, clock, timeout or disconnect")
         finally:
+            if bars:
+                bars.cancel()
+                await asyncio.gather(bars, return_exceptions=True)
             if monitor:
                 monitor.cancel()
                 await asyncio.gather(monitor, return_exceptions=True)
@@ -205,6 +213,52 @@ class MT5Provider:
                 pass
             if task is not None:
                 self._clients.discard(task)
+
+    async def _native_bars(self, journal: Journal) -> None:
+        # Independent of quote ACK. Recheck a shared native window for corrections.
+        initialized: set[tuple[int, str]] = set()
+        while self._connected:
+            await asyncio.sleep(1)
+            try:
+                async with journal.sessions() as db:
+                    state = (
+                        await db.execute(
+                            text(
+                                "SELECT generation,interested FROM monitor_stream "
+                                "ORDER BY generation DESC LIMIT 1"
+                            )
+                        )
+                    ).one()
+                if not state.interested:
+                    continue
+                for frame in FRAMES:
+                    try:
+                        now = datetime.now(UTC)
+                        spec = TIMEFRAMES[frame]
+                        end = BrokerCandleSchedule(spec).latest_opens(
+                            now, 1, ALWAYS_OPEN_SESSION, frame
+                        )[0]
+                        key = (state.generation, frame)
+                        count = 8 if key in initialized else PAGE_SIZE
+                        rows = await self.fetch_candles(
+                            self.symbols["XAUUSD"],
+                            frame,
+                            frame,
+                            end - count * spec.duration,
+                            end,
+                            count,
+                        )
+                        if rows:
+                            async with journal.sessions.begin() as db:
+                                await append_bars(
+                                    db, state.generation, frame, rows, datetime.now(UTC)
+                                )
+                            initialized.add(key)
+                    except ProviderUnavailableError, ValueError:
+                        logger.warning("Native candle window unavailable: %s", frame)
+                await asyncio.sleep(14)
+            except SQLAlchemyError:
+                logger.warning("Monitoring candle store unavailable")
 
     async def _monitor(self, writer: asyncio.StreamWriter, journal: Journal) -> None:
         until = 0

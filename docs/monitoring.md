@@ -40,3 +40,26 @@ Other non-null gaps block current eligibility even when observations can be
 stored for audit. UNVERIFIED_BASELINE reflects the unresolved cold-start trace.
 The trial trims prefixes older than 24 hours while preserving the anchor. A
 transaction timestamp is not evidence of BE knowledge, which BE records locally.
+
+## Native bars
+
+For XAU/USD interest, the verified terminal supplies 1m, 5m, 15m and 1h
+through CopyRates. The shared trial loads up to 128 periods on start and
+checks the last eight periods about every 15 seconds. This window cannot
+establish arbitrary correction history or complete session coverage.
+Page.candleHeads maps each timeframe to its committed change sequence.
+Read GET /v1/monitoring/candles?generation=1&frame=15m&after=0&head=7 with
+the same Bearer credentials. Each page contains up to 500 immutable revisions.
+HTTP 409 means the requested history cannot be established. Use generation,
+frame and openTime to identify a native bar. Compare endExclusive to the
+market cutoff and local knowledge time to the knowledge cutoff. FetchedAt is
+the completion time of the provider read. availableAt records insertion in
+the transaction. Only committed rows appear in the REST result and WS head.
+MT5_NATIVE retains native OHLCV without claiming universal Bid parity.
+
+To run the BE fixture against an isolated migrated empty database, point
+TEST_DATABASE_URL and DATABASE_URL to that database, set a temporary
+MONITORING_TOKEN, disable calendar polling, and run
+`uv run python -m scripts.seed_monitoring_fixture` followed by
+`uv run uvicorn app.main:app`. The fixed fixture has five historical ticks
+and seven M15 revisions. It must be stale during the replay integration test.

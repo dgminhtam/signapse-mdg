@@ -1,6 +1,8 @@
 import asyncio
 import json
-from datetime import UTC, datetime
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
@@ -10,7 +12,9 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from app.core.config import get_settings
+from app.db.monitor_bars import append_bars
 from app.db.monitoring import DAY, Journal
+from app.domain.candles import Candle
 from app.domain.monitoring import Gap, Tick
 from app.domain.mt5_time import to_broker_wall
 from app.domain.symbols import SupportedSymbol
@@ -101,6 +105,37 @@ async def test_commit_and_recovery(database_engine, tmp_path, monkeypatch):
             assert state["head"] == 6 and state["gap"] == "STALE"
             assert (await http.put("interest?revision=0&enabled=true")).status_code == 200
             assert (await http.put("interest?revision=0&enabled=false")).status_code == 409
+            opened = NOW - timedelta(hours=1)
+            bar = Candle(
+                "XAU/USD",
+                "COMMODITY",
+                PROVIDER,
+                "XAUUSD",
+                "15m",
+                opened,
+                opened + timedelta(minutes=15, milliseconds=-1),
+                Decimal(100),
+                Decimal(105),
+                Decimal(99),
+                Decimal(104),
+                Decimal(0),
+                True,
+            )
+            async with factory.begin() as db:
+                assert await append_bars(db, 1, "15m", [bar], NOW) == 1
+                assert (
+                    await append_bars(db, 1, "15m", [replace(bar, close=Decimal("104.00"))], NOW)
+                    == 1
+                )
+                assert await append_bars(db, 1, "15m", [replace(bar, complete=False)], NOW) == 1
+                assert (await http.get("head")).json()["candleHeads"] == {}
+            assert (await http.get("head")).json()["candleHeads"] == {"15m": 1}
+            async with factory.begin() as db:
+                assert await append_bars(db, 1, "15m", [replace(bar, close=Decimal(100))], NOW) == 2
+            path = "candles?generation=1&frame=15m&after=0&head="
+            versions = (await http.get(path + "2")).json()
+            assert [(v["revision"], v["close"]) for v in versions] == [(1, "104"), (2, "100")]
+            assert (await http.get(path + "3")).status_code == 409
             replay = (await http.get("replay?generation=1&head=5&after=2&limit=2")).json()
             assert [t["seq"] for t in replay["events"]] == [3, 4]
             assert replay["head"] == 5
