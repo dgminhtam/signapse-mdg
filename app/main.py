@@ -26,6 +26,7 @@ from app.api.routes_symbols import router as symbols_router
 from app.core.config import get_settings
 from app.core.cronjob import CronjobManager
 from app.core.observability import DiagnosticContextMiddleware, configure_logging
+from app.db.monitoring import Journal
 from app.db.repositories import PostgresEconomicCalendarRepository, PostgresSymbolRepository
 from app.db.session import build_session_factory
 from app.domain.economic_calendar import EconomicCalendarProvider
@@ -163,6 +164,7 @@ async def lifespan(application: FastAPI) -> AsyncIterator[None]:
             ]
             mt5 = MT5Provider(
                 symbols,
+                journal=Journal(database[1]),
                 token_file=settings.mt5_token_file,
                 host=settings.mt5_tcp_host,
                 port=settings.mt5_tcp_port,

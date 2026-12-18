@@ -11,8 +11,13 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
+from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
+
+from app.db.monitoring import Journal
 from app.domain.candles import Candle
 from app.domain.errors import ProviderUnavailableError
+from app.domain.monitoring import Gap, Tick
 from app.domain.mt5_time import from_broker_wall, to_broker_wall
 from app.domain.quotes import ProviderQuoteBatch, Quote
 from app.domain.streams import (
@@ -56,7 +61,9 @@ class MT5Provider:
         port: int,
         timeout_seconds: float = 15,
         queue_capacity: int = 1024,
+        journal: Journal | None = None,
     ) -> None:
+        self.journal = journal
         self.symbols = {s.provider_symbol: s for s in symbols}
         if any(any(c in name for c in "\t\r\n") for name in self.symbols):
             raise ValueError("Invalid MT5 registry symbol")
@@ -94,6 +101,7 @@ class MT5Provider:
         task = asyncio.current_task()
         if task is not None:
             self._clients.add(task)
+        monitor: asyncio.Task[None] | None = None
         owned = False
         try:
             first = await asyncio.wait_for(self._line(reader), 5)
@@ -130,12 +138,28 @@ class MT5Provider:
             self._last_sequence = 0
             self.connection_count += 1
             owned = True
+            if self.journal and "XAUUSD" in self.symbols:
+                if (
+                    hello.get("monitoring") == 1
+                    and hello["server"] == "VantageMarkets-Live 13"
+                    and hello.get("mode") == "REAL"
+                    and hello.get("basis") == "BID"
+                    and self.symbols["XAUUSD"].symbol == "XAU/USD"
+                ):
+                    monitor = asyncio.create_task(self._monitor(writer, self.journal))
+                else:
+                    await self.journal.mark("SOURCE")
             while True:
                 message = json.loads(await self._line(reader))
                 kind = message.get("type")
                 if kind == "tick":
                     await self._tick(message)
-                elif kind == "rates":
+                elif kind in ("rates", "ticks"):
+                    if kind == "ticks":
+                        seq = integer(message["seq"])
+                        if monitor is None or seq <= self._last_sequence:
+                            raise ValueError("Unexpected monitoring sequence")
+                        self._last_sequence = seq
                     future = self._pending.get(message.get("id", ""))
                     if future is not None and not future.done():
                         future.set_result(message)
@@ -157,6 +181,14 @@ class MT5Provider:
         ):
             logger.warning("MT5 connection closed: invalid frame, clock, timeout or disconnect")
         finally:
+            if monitor:
+                monitor.cancel()
+                await asyncio.gather(monitor, return_exceptions=True)
+                if self.journal:
+                    try:
+                        await self.journal.disconnected()
+                    except SQLAlchemyError:
+                        logger.warning("Cannot record monitoring disconnect")
             if owned:
                 self._writer = None
                 self._connected = False
@@ -173,6 +205,58 @@ class MT5Provider:
                 pass
             if task is not None:
                 self._clients.discard(task)
+
+    async def _monitor(self, writer: asyncio.StreamWriter, journal: Journal) -> None:
+        until = 0
+        next_trim = 0.0
+        try:
+            while self._connected and not writer.is_closing():
+                async with journal.sessions() as db:
+                    state = (
+                        await db.execute(
+                            text("SELECT * FROM monitor_stream ORDER BY generation DESC LIMIT 1")
+                        )
+                    ).one()
+                if asyncio.get_running_loop().time() >= next_trim:
+                    trimmed = await journal.expire(datetime.now(UTC) - timedelta(hours=24))
+                    next_trim = asyncio.get_running_loop().time() + (0 if trimmed == 5000 else 60)
+                if not state.interested:
+                    await asyncio.sleep(1)
+                    continue
+                start = state.anchor[-1]["ms"] if state.anchor else 0
+                request = uuid4().hex
+                future: asyncio.Future[dict[str, Any]] = asyncio.get_running_loop().create_future()
+                self._pending[request] = future
+                try:
+                    writer.write(
+                        f"TICKS\t{request}\t{state.generation}\t{start}\t{until}\n".encode()
+                    )
+                    await writer.drain()
+                    result = await asyncio.wait_for(future, self._timeout)
+                finally:
+                    self._pending.pop(request, None)
+                received = datetime.now(UTC)
+                if result["type"] != "ticks" or (until and result["until"] != until):
+                    raise Gap("ORDER")
+                until = integer(result["until"])
+                page = [Tick.model_validate(t) for t in result["ticks"]]
+                if page and start and page[0].ms != start:
+                    raise Gap("ANCHOR")
+                await journal.ingest(
+                    integer(result["generation"]), page, result["complete"] is True, until, received
+                )
+                last = page[-1]
+                writer.write(f"ACK\t{request}\t{last.ms}\t{last.ordinal}\n".encode())
+                await writer.drain()
+                if last.ms == until:
+                    until = 0
+                    await asyncio.sleep(0.1)
+        except (ValueError, KeyError, TypeError, TimeoutError, OSError, SQLAlchemyError) as exc:
+            logger.warning("Monitoring stopped: %s", type(exc).__name__)
+            try:
+                await journal.mark(str(exc) if isinstance(exc, Gap) else "TRANSPORT")
+            finally:
+                writer.close()
 
     async def _signal(self) -> None:
         signal = ProviderSignal(
