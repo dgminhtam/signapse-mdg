@@ -1,3 +1,4 @@
+import asyncio
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -14,7 +15,7 @@ from app.db.monitor_bars import append_bars
 from app.domain.candles import Candle
 from app.domain.monitoring import Gap
 from app.main import create_app
-from app.providers.binance_monitor import BinanceMonitor, from_ws
+from app.providers.binance_monitor import BinanceMonitor, _trade_batch, from_ws
 
 
 def test_last_is_neither_bid_nor_ticker():
@@ -32,6 +33,44 @@ def test_last_is_neither_bid_nor_ticker():
     for wrong in ({"s": "BTCUSD"}, {"e": "24hrTicker"}, {"e": "aggTrade"}, {"p": "0"}):
         with pytest.raises(ValueError):
             from_ws(SimpleNamespace(**(raw | wrong)))
+
+
+async def test_backlogged_trades_keep_fifo_and_bound_each_flush(database_engine):
+    factory = async_sessionmaker(database_engine)
+    journal = TradeJournal(factory)
+    async with factory.begin() as db:
+        await db.execute(text("UPDATE btc_stream SET interested=true WHERE generation=1"))
+    now = datetime.now(UTC)
+    queue = asyncio.Queue()
+    for i in range(451):
+        row = Trade(
+            tradeId=1000 + i,
+            ms=int(now.timestamp() * 1000),
+            last="101" if i == 200 else "99",
+            quantity="0.001",
+            buyerMaker=False,
+        )
+        queue.put_nowait((row, now))
+    seen = []
+    batches = []
+    while not queue.empty():
+        batch = await _trade_batch(queue, queue.get_nowait())
+        assert 1 <= len(batch) <= 200
+        batches.append(len(batch))
+        seen.extend(batch)
+        assert await journal.append(1, 0, batch) == len(seen)
+    assert max(batches) > 25
+    assert [item.tradeId for item, _ in seen] == list(range(1000, 1451))
+    assert await _trade_batch(queue, seen[0]) == [seen[0]]
+    assert await journal.append(1, 0, seen[195:205]) == 451
+    async with factory() as db:
+        edge = await db.execute(
+            text(
+                "SELECT seq,trade_id,payload->>'last' FROM btc_trade "
+                "WHERE seq BETWEEN 200 AND 202 ORDER BY seq"
+            )
+        )
+        assert edge.all() == [(200, 1199, "99"), (201, 1200, "101"), (202, 1201, "99")]
 
 
 async def test_btc_recovery_and_isolation(database_engine, monkeypatch):

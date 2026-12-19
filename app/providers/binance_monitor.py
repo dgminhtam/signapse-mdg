@@ -29,6 +29,26 @@ def from_ws(row: Any) -> Trade:
     return Trade(tradeId=row.t, ms=row.T, last=row.p, quantity=row.q, buyerMaker=row.m)
 
 
+async def _trade_batch(
+    queue: asyncio.Queue[tuple[Trade, datetime]], first: tuple[Trade, datetime]
+) -> list[tuple[Trade, datetime]]:
+    """Wait up to 10 ms for small batches. Only drain already queued work past 25."""
+    batch = [first]
+    loop = asyncio.get_running_loop()
+    flush = loop.time() + 0.010
+    while len(batch) < 200 and loop.time() < flush:
+        try:
+            batch.append(queue.get_nowait())
+        except asyncio.QueueEmpty:
+            if len(batch) >= 25:
+                break
+            try:
+                batch.append(await asyncio.wait_for(queue.get(), flush - loop.time()))
+            except TimeoutError:
+                break
+    return batch
+
+
 class BinanceMonitor:
     def __init__(self, journal: TradeJournal, settings: Settings):
         self.journal = journal
@@ -151,14 +171,7 @@ class BinanceMonitor:
                     cursor = target.tradeId
                     first = False
                     continue
-                batch = [item]
-                flush = loop.time() + 0.010
-                while len(batch) < 25 and loop.time() < flush:
-                    try:
-                        next_item = await asyncio.wait_for(queue.get(), flush - loop.time())
-                    except TimeoutError:
-                        break
-                    batch.append(next_item)
+                batch = await _trade_batch(queue, item)
                 if failure:
                     raise Gap(failure) from None
                 await self.journal.append(g, rev, batch)
