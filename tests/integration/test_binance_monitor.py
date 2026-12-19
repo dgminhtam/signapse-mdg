@@ -101,19 +101,29 @@ async def test_btc_recovery_and_isolation(database_engine, monkeypatch):
             True,
         )
         async with factory.begin() as db:
-            assert (
-                await append_bars(
-                    db, 1, "1m", [bar, bar, replace(bar, close=Decimal(101))], now, binance=True
-                )
-                == 2
+            same = replace(
+                bar,
+                open=Decimal("99.00000000"),
+                high=Decimal("101.0"),
+                low=Decimal("99.000"),
+                close=Decimal("9.900E+1"),
+                volume=Decimal("4.0000"),
             )
+            assert await append_bars(db, 1, "1m", [bar, bar], now, binance=True) == 1
+            assert await append_bars(db, 1, "1m", [same], now, binance=True) == 1
+            correction = replace(same, close=Decimal("101.000"))
+            assert await append_bars(db, 1, "1m", [correction], now, binance=True) == 2
             assert (await http.get("binance/head")).json()["candleHeads"] == {}
         assert (await http.get("head")).json()["candleHeads"] == {}
         changes = (await http.get("binance/candles?generation=1&frame=1m&after=0&head=2")).json()
         assert [r["revision"] for r in changes] == [1, 2]
         assert all(r["basis"] == "BINANCE_SPOT_LAST" for r in changes)
         assert await journal.expire(now + timedelta(days=1)) == 3
-        assert (await http.get(path)).json()["gap"] == "RETENTION"
+        expired = (await http.get(path)).json()
+        assert expired["gap"] == "RETENTION"
+        assert expired["events"] == []
+        remaining = await http.get("binance/candles?generation=1&frame=1m&after=0&head=2")
+        assert remaining.json() == changes
         with pytest.raises(Gap, match="HISTORY_CHANGED"):
             await journal.append(1, 1, [(rows[-1].model_copy(update={"last": "98"}), now)])
         await journal.mark(1, 1, "TRANSPORT")
