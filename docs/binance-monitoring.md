@@ -92,3 +92,11 @@ page (up to 800 bars). Incomplete pages are rejected. The live collector
 continues independently. Backfilled bars become known at ingestion, never
 at their historical close. This supplies the P95 series only. It does not
 recover trade crossings or certify arbitrary historical corrections.
+
+GET /v1/monitoring/binance/calendar uses the same MonitoringBearer access
+as /head. The response gives the global change cursor and candidate release
+timestamps for BTC relevance checks. BE verifies the cursor, exact identities,
+scheduled times and actual values against its synchronized calendar before
+consuming the window. A 503 indicates insufficient recency or calendar span.
+The coverage check is a necessary condition and does not prove the source
+captured every publication. The public calendar API is unchanged.

@@ -172,3 +172,38 @@ async def test_history_repairs_interior_holes_without_synthesizing_trades(
         assert await db.scalar(text("SELECT count(*) FROM btc_bar")) == 803
         assert await db.scalar(text("SELECT max(revision) FROM btc_bar")) == 1
         assert await db.scalar(text("SELECT count(*) FROM btc_trade")) == 0
+
+
+async def test_calendar_window_keeps_actual_availability_and_global_cursor(
+    database_engine, monkeypatch
+):
+    monkeypatch.setenv("MONITORING_TOKEN", "y" * 40)
+    get_settings.cache_clear()
+    async with AsyncClient(
+        transport=ASGITransport(app=create_app()), base_url="http://test"
+    ) as http:
+        url = "/v1/monitoring/binance/calendar"
+        assert (await http.get(url)).status_code == 403
+        http.headers["Authorization"] = "Bearer " + "y" * 40
+        assert (await http.get(url)).status_code == 503
+        async with database_engine.begin() as db:
+            await db.execute(
+                text("""
+                INSERT INTO economic_calendar_events(calendar_type,external_event_id,name,currency,
+                    scheduled_at,actual,first_actual_seen_at,change_id)
+                VALUES ('FOREX','cpi','example','USD',now()-interval '8 seconds','1.2',now(),1),
+                       ('FOREX','old','old','USD',now()-interval '3 days',NULL,NULL,2),
+                       ('FOREX','later','later','USD',now()+interval '3 days',NULL,NULL,3),
+                       ('FOREX','elsewhere','other','EUR',now(),NULL,NULL,4)
+            """)
+            )
+        response = (await http.get(url)).raise_for_status().json()
+        assert response["cursor"] == 4
+        (event,) = response["releases"]
+        assert event["key"] == "economic-calendar|mdg|FOREX:cpi"
+        assert datetime.fromisoformat(event["firstActual"]) - datetime.fromisoformat(
+            event["scheduled"]
+        ) == timedelta(seconds=8)
+        schema = (await http.get("/openapi.json")).json()
+        assert "503" in schema["paths"][url]["get"]["responses"]
+        assert "firstActual" in schema["components"]["schemas"]["CalendarObservation"]["required"]

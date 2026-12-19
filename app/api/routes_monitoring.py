@@ -3,7 +3,7 @@
 import asyncio
 import hmac
 from collections.abc import Callable
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, WebSocket, WebSocketDisconnect
@@ -417,6 +417,81 @@ async def spot_page(
         gap=gap,
         candleHeads={r[0]: r[1] for r in heads},
         events=events,
+    )
+
+
+class CalendarObservation(BaseModel):
+    key: str
+    scheduled: datetime
+    actual: str | None
+    firstActual: datetime | None = Field(
+        description="First observation of actual, never inferred from scheduled time."
+    )
+    changed: datetime
+    change: int = Field(gt=0)
+
+
+class CalendarWindow(BaseModel):
+    observed: datetime
+    start: datetime
+    through: datetime
+    cursor: int = Field(gt=0)
+    releases: list[CalendarObservation]
+
+
+@router.get(
+    "/binance/calendar",
+    dependencies=[Depends(require_token)],
+    responses={
+        503: {"model": Error, "description": "No recent calendar or insufficient time span"}
+    },
+)
+async def spot_calendar(db: Session, clock: Clock) -> CalendarWindow:
+    """Join BTC candidate releases to BE by exact economic-calendar key at the same sync cursor.
+
+    UTC window covers 26 hours before and 24 hours after observation, inclusive.
+    Candidates are USD, BTC and USDT. BE owns relevance, revision checks and mandatory gates.
+    A missing actual timestamp cannot clear a confirmation gate.
+    """
+    observed = clock()
+    start = observed - timedelta(hours=26)
+    through = observed + timedelta(hours=24)
+    result = (
+        await db.execute(
+            text("""
+        WITH coverage AS (
+            SELECT max(change_id) AS cursor FROM economic_calendar_events
+            HAVING max(last_seen_at)>:fresh
+               AND min(scheduled_at)<:start AND max(scheduled_at)>:through
+        )
+        SELECT c.cursor,e.calendar_type,e.external_event_id,e.scheduled_at,e.actual,
+               e.first_actual_seen_at,e.last_changed_at,e.change_id
+        FROM coverage c LEFT JOIN economic_calendar_events e
+          ON e.scheduled_at BETWEEN :start AND :through AND e.currency IN ('USD','BTC','USDT')
+        ORDER BY e.change_id
+    """),
+            dict(start=start, through=through, fresh=observed - timedelta(hours=1)),
+        )
+    ).all()
+    if not result:
+        raise HTTPException(503, "Calendar coverage unavailable")
+    return CalendarWindow(
+        observed=observed,
+        start=start,
+        through=through,
+        cursor=result[0].cursor,
+        releases=[
+            CalendarObservation(
+                key=f"economic-calendar|mdg|{r.calendar_type}:{r.external_event_id}",
+                scheduled=r.scheduled_at,
+                actual=r.actual,
+                firstActual=r.first_actual_seen_at,
+                changed=r.last_changed_at,
+                change=r.change_id,
+            )
+            for r in result
+            if r.change_id is not None
+        ],
     )
 
 
