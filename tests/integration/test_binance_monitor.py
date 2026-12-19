@@ -120,3 +120,55 @@ async def test_btc_recovery_and_isolation(database_engine, monkeypatch):
         assert (await http.get("binance/head")).json()["gap"] == "HISTORY_CHANGED"
         async with factory() as db:
             assert await db.scalar(text("SELECT count(*) FROM btc_trade")) == 1
+
+
+async def test_history_repairs_interior_holes_without_synthesizing_trades(
+    database_engine, monkeypatch
+):
+    factory = async_sessionmaker(database_engine)
+    monitor = BinanceMonitor(TradeJournal(factory), get_settings())
+    now = datetime(2026, 1, 22, 0, 2, tzinfo=UTC)
+    anchor = datetime(2026, 1, 1, 23, 55, tzinfo=UTC)
+    step = timedelta(minutes=5)
+    requests = []
+
+    async def fetch(symbol, frame, interval, start, end, limit):
+        requests.append((start, end, limit))
+        assert frame == interval == "5m" and end <= now and limit <= 800
+        return [
+            Candle(
+                "BTC/USDT",
+                "CRYPTO",
+                "BINANCE_SPOT",
+                "BTCUSDT",
+                "5m",
+                start + i * step,
+                start + (i + 1) * step - timedelta(milliseconds=1),
+                *[Decimal(10)] * 5,
+                False,
+            )
+            for i in range(limit)
+        ]
+
+    monkeypatch.setattr(monitor.bars, "fetch_candles", fetch)
+    assert not await monitor.fill_history(now)
+    async with factory.begin() as db:
+        await db.execute(text("UPDATE btc_stream SET interested=true"))
+
+    async def broken(*args):
+        return (await fetch(*args))[1:]
+
+    monkeypatch.setattr(monitor.bars, "fetch_candles", broken)
+    with pytest.raises(Gap, match="M5_HISTORY"):
+        await monitor.fill_history(now)
+    monkeypatch.setattr(monitor.bars, "fetch_candles", fetch)
+    assert await monitor.fill_history(now)
+    assert requests[0] == requests[1] == (anchor, anchor + step * 800, 800)
+    async with factory.begin() as db:
+        await db.execute(text("DELETE FROM btc_bar WHERE change_seq=4"))
+    assert await monitor.fill_history(now)
+    assert requests[-1][0] == anchor + 3 * step
+    async with factory() as db:
+        assert await db.scalar(text("SELECT count(*) FROM btc_bar")) == 803
+        assert await db.scalar(text("SELECT max(revision) FROM btc_bar")) == 1
+        assert await db.scalar(text("SELECT count(*) FROM btc_trade")) == 0

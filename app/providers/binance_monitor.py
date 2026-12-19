@@ -171,6 +171,59 @@ class BinanceMonitor:
             finally:
                 await asyncio.wait_for(streams.close_connection(), 5)
 
+    async def fill_history(self, now: datetime) -> bool:
+        """Repair one missing M5 page including the close at the first session open."""
+        step = timedelta(minutes=5)
+        start = now.replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=20) - step
+        end = now.replace(minute=now.minute // 5 * 5, second=0, microsecond=0)
+        async with self.journal.sessions() as db:
+            state = await current(db)
+            if not state.interested:
+                return False
+            missing = await db.scalar(
+                text("""
+                    SELECT slot FROM generate_series(CAST(:start AS timestamptz),
+                        CAST(:end AS timestamptz) - interval '5 minutes', interval '5 minutes') slot
+                    WHERE NOT EXISTS (SELECT FROM btc_bar WHERE generation=:g
+                        AND frame='5m' AND opened=slot)
+                    ORDER BY slot LIMIT 1
+                """),
+                dict(start=start, end=end, g=state.generation),
+            )
+        if missing is None or not await self.source_enabled():
+            return False
+        stop = min(end, missing + 800 * step)
+        count = (stop - missing) // step
+        rows = await self.bars.fetch_candles(BTC, "5m", "5m", missing, stop, count)
+        if [r.open_time for r in rows] != [missing + i * step for i in range(count)]:
+            raise Gap("M5_HISTORY")
+        fetched = datetime.now(UTC)
+        async with self.journal.sessions.begin() as db:
+            latest = await current(db)
+            if (latest.generation, latest.interest_revision) != (
+                state.generation,
+                state.interest_revision,
+            ) or not latest.interested:
+                return False
+            await append_bars(
+                db,
+                state.generation,
+                "5m",
+                [replace(r, complete=True) for r in rows],
+                fetched,
+                binance=True,
+            )
+        return True
+
+    async def maintain_history(self) -> None:
+        while True:
+            try:
+                changed = await self.fill_history(datetime.now(UTC))
+            except Exception as exc:
+                log.warning("Binance M5 history unavailable: %s", type(exc).__name__)
+                changed = False
+            await asyncio.sleep(1 if changed else 60)
+
     async def collect_bars(self) -> None:
         initialized: set[tuple[int, str]] = set()
         while True:
@@ -212,6 +265,7 @@ class BinanceMonitor:
 
     async def run(self) -> None:
         candles = asyncio.create_task(self.collect_bars())
+        history = asyncio.create_task(self.maintain_history())
         try:
             while True:
                 state = None
@@ -238,4 +292,5 @@ class BinanceMonitor:
                 await asyncio.sleep(1)
         finally:
             candles.cancel()
-            await asyncio.gather(candles, return_exceptions=True)
+            history.cancel()
+            await asyncio.gather(candles, history, return_exceptions=True)

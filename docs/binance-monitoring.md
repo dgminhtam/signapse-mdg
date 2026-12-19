@@ -82,3 +82,13 @@ commands provide fresh 99 observations. Each `pair` adds two more trades.
 An optional `--at 2026-12-18T09:00:00Z` fixes the observation and receipt
 time for repeatable offline traces. Freshness and database availability time
 remain independent. These synthetic trades establish no exchange coverage.
+
+## P4 history coverage
+
+While BTC interest is active, a separate coroutine repairs missing native M5
+slots from five minutes before the first of 20 completed UTC days through
+the latest closed interval. It rechecks demand and generation after each REST
+page (up to 800 bars). Incomplete pages are rejected. The live collector
+continues independently. Backfilled bars become known at ingestion, never
+at their historical close. This supplies the P95 series only. It does not
+recover trade crossings or certify arbitrary historical corrections.
