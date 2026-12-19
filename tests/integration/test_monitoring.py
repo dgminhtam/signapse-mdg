@@ -43,16 +43,12 @@ async def test_commit_and_recovery(database_engine, tmp_path, monkeypatch):
         await db.execute(text("ALTER TABLE monitor_stream DROP CONSTRAINT fail"))
     for page, head in zip(pages, TRACE["heads"], strict=True):
         assert await journal.ingest(1, page, True, page[-1].ms, NOW) == head
-    bad = pages[-1].copy()
-    bad[0] = bad[0].model_copy(update={"bid": "98"})
-    with pytest.raises(Gap, match="CONFLICT"):
-        await journal.ingest(1, bad, True, bad[-1].ms, NOW)
     last = pages[-1][-1]
     midnight = last.model_copy(update={"ms": (last.ms // DAY + 1) * DAY})
     assert await journal.ingest(1, [last, midnight], True, midnight.ms, NOW) == 6
     async with factory.begin() as db:
         assert await db.scalar(text("SELECT count(distinct tableoid) FROM monitor_tick")) == 2
-        assert await db.scalar(text("SELECT count(*) FROM monitor_gap")) == 1
+        assert await db.scalar(text("SELECT count(*) FROM monitor_gap")) == 0
         await db.execute(text("UPDATE monitor_stream SET interested=true"))
     token = tmp_path / "token"
     token.write_text("a" * 64)
@@ -125,8 +121,12 @@ async def test_commit_and_recovery(database_engine, tmp_path, monkeypatch):
             http.headers["Authorization"] = "Bearer " + "x" * 40
             state = (await http.get("head")).json()
             assert state["head"] == 6 and state["gap"] == "STALE"
-            assert (await http.put("interest?revision=0&enabled=true")).status_code == 200
-            assert (await http.put("interest?revision=0&enabled=false")).status_code == 409
+            assert (
+                await http.put("interest?generation=1&ownerEpoch=1&revision=0&enabled=true")
+            ).status_code == 200
+            assert (
+                await http.put("interest?generation=1&ownerEpoch=1&revision=0&enabled=false")
+            ).status_code == 409
             opened = NOW - timedelta(hours=1)
             bar = Candle(
                 "XAU/USD",
@@ -242,5 +242,24 @@ async def test_late_ticks_are_not_acknowledged_or_silently_rewritten(
     async with factory() as db:
         assert (await db.execute(text("SELECT head,gap FROM monitor_stream"))).one() == (
             3,
+            "HISTORY_CHANGED",
+        )
+
+
+async def test_committed_payload_change_in_inclusive_resend_latches(database_engine):
+    factory = async_sessionmaker(database_engine)
+    journal = Journal(factory)
+    pages = [[Tick.model_validate(t) for t in p] for p in TRACE["pages"]]
+    for page in pages:
+        await journal.ingest(1, page, True, page[-1].ms, NOW)
+    bad = pages[-1].copy()
+    bad[0] = bad[0].model_copy(update={"bid": "98"})
+    with pytest.raises(Gap, match="CONFLICT"):
+        await journal.ingest(1, bad, True, bad[-1].ms, NOW)
+    with pytest.raises(Gap, match="HISTORY_CHANGED"):
+        await journal.ingest(1, pages[-1], True, pages[-1][-1].ms, NOW)
+    async with factory() as db:
+        assert (await db.execute(text("SELECT head,gap FROM monitor_stream"))).one() == (
+            5,
             "HISTORY_CHANGED",
         )

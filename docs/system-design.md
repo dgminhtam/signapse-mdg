@@ -986,3 +986,8 @@ Trigger PostgreSQL cấp số tăng dần khi thêm hoặc đổi nội dung s�
 The authenticated MT5 adapter writes daily native-ms partitions under one locked
 stream row. The client must persist the generation with its sequence. Monitoring
 uses the same database for live reads and replay. See [protocol](monitoring.md).
+
+The aggregate interest CAS checks generation, owner epoch and revision under
+the stream row lock. A disconnect writes both current status and a durable
+boundary at the committed head in one transaction. Replay joins gap evidence
+by generation and predecessor sequence. Native candle revisions remain separate.

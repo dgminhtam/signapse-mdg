@@ -151,6 +151,9 @@ class MT5Provider:
                     and hello.get("basis") == "BID"
                     and self.symbols["XAUUSD"].symbol == "XAU/USD"
                 ):
+                    # A killed gateway cannot persist its own disconnect. Mark the
+                    # boundary before the first new page even in that case.
+                    await self.journal.disconnected()
                     monitor = asyncio.create_task(self._monitor(writer, self.journal))
                     bars = asyncio.create_task(self._native_bars(self.journal))
                 else:
@@ -174,6 +177,9 @@ class MT5Provider:
                     self._connected = message["connected"]
                     if was_connected and not self._connected:
                         await self._signal()
+                        if monitor:
+                            # Reconnect with a new handshake and re-audit the durable cursor.
+                            break
                 else:
                     raise ValueError("Unknown MT5 message")
         except (
@@ -181,6 +187,7 @@ class MT5Provider:
             KeyError,
             TypeError,
             AttributeError,
+            SQLAlchemyError,
             TimeoutError,
             OSError,
             OverflowError,

@@ -95,8 +95,14 @@ class Journal:
     async def disconnected(self) -> None:
         async with self.sessions.begin() as db:
             await db.execute(
-                text("""UPDATE monitor_stream SET gap='TRANSPORT'
-                WHERE interested AND gap IS NULL""")
+                text("""WITH changed AS (
+                    UPDATE monitor_stream SET gap='TRANSPORT'
+                    WHERE interested AND head>0 AND (gap IS NULL OR gap='BACKFILL')
+                    AND generation=(SELECT max(generation) FROM monitor_stream)
+                    RETURNING generation,head
+                )
+                INSERT INTO monitor_gap(generation,after_seq,reason)
+                SELECT generation,head,'TRANSPORT' FROM changed""")
             )
 
     async def mark(self, reason: str, generation: int | None = None) -> None:
@@ -221,5 +227,10 @@ class Journal:
                 )
             return head
         except Gap as exc:
-            await self.mark(str(exc), generation if str(exc) != "GENERATION" else None)
+            if str(exc) == "CONFLICT":
+                # A proven mismatch of an already committed tuple is permanent,
+                # whether found in a live inclusive resend or a PROBE audit.
+                await self.mark("HISTORY_CHANGED", generation)
+            else:
+                await self.mark(str(exc), generation if str(exc) != "GENERATION" else None)
             raise

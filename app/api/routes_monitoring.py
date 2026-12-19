@@ -2,12 +2,13 @@
 
 import asyncio
 import hmac
+from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, WebSocket, WebSocketDisconnect
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -44,7 +45,21 @@ Session = Annotated[AsyncSession, Depends(get_db_session)]
 STREAM = "VantageMarkets-Live 13/XAUUSD/BID"
 
 
+def utc_now() -> datetime:
+    return datetime.now(UTC)
+
+
+async def monitoring_clock() -> Callable[[], datetime]:
+    return utc_now
+
+
+Clock = Annotated[Callable[[], datetime], Depends(monitoring_clock)]
+
+
 class Observation(Tick):
+    continuityGap: str | None = Field(
+        description="Unverified preceding edge. Never infer a crossing through it."
+    )
     baseline: bool
     seq: int
     eventTime: datetime
@@ -58,6 +73,7 @@ class Page(BaseModel):
     head: int
     first: int
     gap: str | None
+    ownerEpoch: int
     interestRevision: int
     interested: bool
     events: list[Observation]
@@ -70,6 +86,7 @@ async def read_page(
     head: int | None = None,
     generation: int | None = None,
     limit: int = 500,
+    clock: Callable[[], datetime] = utc_now,
 ) -> Page:
     state = (
         await db.execute(
@@ -94,7 +111,11 @@ async def read_page(
         rows = (
             await db.execute(
                 text("""
-          SELECT * FROM monitor_tick WHERE generation=:g AND seq>:a AND seq<=:h
+          SELECT t.*, (SELECT reason FROM monitor_gap
+            WHERE generation=t.generation AND after_seq=t.seq-1
+              AND reason NOT IN ('WARM_UP','BACKFILL','INTEREST')
+            ORDER BY detected_at,reason LIMIT 1) AS edge_gap
+          FROM monitor_tick t WHERE generation=:g AND seq>:a AND seq<=:h
           ORDER BY seq LIMIT :n
         """),
                 dict(g=state.generation, a=cursor, h=end, n=limit),
@@ -107,6 +128,9 @@ async def read_page(
                 Observation(
                     **r.payload,
                     seq=r.seq,
+                    continuityGap=(
+                        "UNVERIFIED_LEGACY" if r.seq <= state.legacy_head else r.edge_gap
+                    ),
                     baseline=r.ms == state.baseline_ms,
                     eventTime=r.event_time,
                     receivedAt=r.received_at,
@@ -118,7 +142,7 @@ async def read_page(
         if not state.interested or state.event_time is None:
             gap = "WARM_UP"
         elif (
-            datetime.now(UTC) - state.event_time
+            clock() - state.event_time
         ).total_seconds() > get_settings().quote_stale_after_seconds:
             gap = "STALE"
         elif not state.audited_seq or state.baseline_ms is None:
@@ -138,6 +162,7 @@ async def read_page(
         head=end,
         first=state.first_seq,
         gap=gap,
+        ownerEpoch=state.owner_epoch,
         interestRevision=state.interest_revision,
         interested=state.interested,
         events=events,
@@ -145,45 +170,53 @@ async def read_page(
 
 
 @router.get("/head", dependencies=[Depends(require_token)])
-async def head(db: Session) -> Page:
+async def head(db: Session, clock: Clock) -> Page:
     """Committed XAU/Bid watermark. A non-null gap blocks current eligibility."""
-    return await read_page(db)
+    return await read_page(db, clock=clock)
 
 
 @router.put("/interest", dependencies=[Depends(require_token)])
 async def interest(
     db: Session,
+    clock: Clock,
+    generation: Annotated[int, Query(gt=0, description="Expected stream generation")],
+    ownerEpoch: Annotated[int, Query(gt=0, description="Durable BE ownership epoch")],
     revision: Annotated[int, Query(ge=0, description="Expected revision")],
     enabled: Annotated[bool, Query(description="Aggregate BE demand")],
 ) -> Page:
-    """Replace the single trusted BE interest only at the current revision."""
+    """CAS aggregate demand by current generation and revision.
+
+    Only an equal or newer owner epoch may update the interest. A stale writer gets HTTP 409.
+    """
     async with db.begin():
         updated = await db.scalar(
             text("""UPDATE monitor_stream SET interested=:enabled,
-            interest_revision=interest_revision+1
+            interest_revision=interest_revision+1, owner_epoch=:epoch
             WHERE generation=(SELECT max(generation) FROM monitor_stream)
+            AND generation=:g AND owner_epoch<=:epoch
             AND interest_revision=:revision RETURNING generation"""),
-            dict(enabled=enabled, revision=revision),
+            dict(g=generation, epoch=ownerEpoch, enabled=enabled, revision=revision),
         )
         if not updated:
             raise HTTPException(409, "Stale interest revision")
-        return await read_page(db)
+        return await read_page(db, clock=clock)
 
 
 @router.get("/replay", dependencies=[Depends(require_token)])
 async def replay(
     db: Session,
+    clock: Clock,
     after: Annotated[int, Query(ge=0, description="Exclusive sequence")],
     head: Annotated[int, Query(ge=0, description="Fixed inclusive committed upper bound")],
     generation: Annotated[int, Query(gt=0, description="Expected stream generation")],
     limit: Annotated[int, Query(ge=1, le=500, description="Maximum observations")] = 500,
 ) -> Page:
     """Replay (after, head]. Stop at a missing sequence or expired prefix."""
-    return await read_page(db, after, head, generation, limit)
+    return await read_page(db, after, head, generation, limit, clock)
 
 
 @router.websocket("/live")
-async def live(socket: WebSocket) -> None:
+async def live(socket: WebSocket, clock: Clock) -> None:
     header = socket.headers.get("authorization", "")
     if not header.startswith("Bearer ") or not authorized(header[7:]):
         await socket.close(code=1008)
@@ -195,7 +228,7 @@ async def live(socket: WebSocket) -> None:
     try:
         while True:
             async with factory() as db:
-                page = await read_page(db, cursor, generation=generation)
+                page = await read_page(db, cursor, generation=generation, clock=clock)
             await asyncio.wait_for(socket.send_text(page.model_dump_json()), 5)
             if page.gap in {"HEAD", "HOLE", "RETENTION", "GENERATION"}:
                 await socket.close(code=1013)
