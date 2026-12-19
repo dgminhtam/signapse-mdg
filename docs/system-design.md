@@ -991,3 +991,5 @@ The aggregate interest CAS checks generation, owner epoch and revision under
 the stream row lock. A disconnect writes both current status and a durable
 boundary at the committed head in one transaction. Replay joins gap evidence
 by generation and predecessor sequence. Native candle revisions remain separate.
+
+[Binance Spot monitoring](binance-monitoring.md) uses raw trades, ID-based backfill and separate atomic journal state for BTC/USDT.

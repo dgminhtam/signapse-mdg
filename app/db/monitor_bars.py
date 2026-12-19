@@ -1,4 +1,4 @@
-"""Immutable revisions for native XAUUSD bars from a verified terminal."""
+"""Immutable revisions for native bars from verified streams."""
 
 import json
 from datetime import datetime, timedelta
@@ -20,19 +20,27 @@ def canonical(value: Decimal) -> str:
 
 
 async def append_bars(
-    db: AsyncSession, generation: int, frame: str, bars: list[Candle], fetched: datetime
+    db: AsyncSession,
+    generation: int,
+    frame: str,
+    bars: list[Candle],
+    fetched: datetime,
+    *,
+    binance: bool = False,
 ) -> int:
     if frame not in FRAMES:
         raise ValueError("Unsupported native series")
+    table = "btc_bar" if binance else "monitor_bar"
     schedule = BrokerCandleSchedule(TIMEFRAMES[frame])
     # A single writer per frame orders commits, including concurrent corrections.
     await db.execute(
-        text("SELECT pg_advisory_xact_lock(71001,:frame)"), {"frame": FRAMES.index(frame)}
+        text("SELECT pg_advisory_xact_lock(71001,:frame)"),
+        {"frame": FRAMES.index(frame) + (4 if binance else 0)},
     )
     params = dict(g=generation, f=frame)
     seq = int(
         await db.scalar(
-            text("""SELECT coalesce(max(change_seq),0) FROM monitor_bar
+            text(f"""SELECT coalesce(max(change_seq),0) FROM {table}
                        WHERE generation=:g AND frame=:f"""),
             params,
         )
@@ -41,11 +49,22 @@ async def append_bars(
     for bar in bars:
         if not bar.complete:
             continue
-        end = schedule.end_after(bar.open_time)
+        end = (
+            bar.open_time + TIMEFRAMES[frame].duration
+            if binance
+            else schedule.end_after(bar.open_time)
+        )
         if (
-            bar.symbol != "XAU/USD"
-            or bar.provider_symbol != "XAUUSD"
-            or bar.provider != "MT5_VANTAGE_DEMO"
+            (bar.symbol, bar.provider_symbol, bar.provider)
+            != (
+                ("BTC/USDT", "BTCUSDT", "BINANCE_SPOT")
+                if binance
+                else ("XAU/USD", "XAUUSD", "MT5_VANTAGE_DEMO")
+            )
+            or (
+                binance
+                and bar.open_time.timestamp() % TIMEFRAMES[frame].duration.total_seconds() != 0
+            )
             or bar.timeframe != frame
             or bar.close_time + timedelta(milliseconds=1) != end
             or end > fetched
@@ -55,8 +74,8 @@ async def append_bars(
         key = dict(**params, t=bar.open_time)
         previous = (
             await db.execute(
-                text("""
-            SELECT revision,prices,end_exclusive,fetched_at FROM monitor_bar
+                text(f"""
+            SELECT revision,prices,end_exclusive,fetched_at FROM {table}
             WHERE generation=:g AND frame=:f AND opened=:t ORDER BY revision DESC LIMIT 1
         """),
                 key,
@@ -69,8 +88,8 @@ async def append_bars(
             continue
         seq += 1
         await db.execute(
-            text("""
-            INSERT INTO monitor_bar(generation,frame,change_seq,opened,end_exclusive,
+            text(f"""
+            INSERT INTO {table}(generation,frame,change_seq,opened,end_exclusive,
                 revision,prices,fetched_at)
             VALUES(:g,:f,:seq,:t,:end,:rev,CAST(:p AS jsonb),:fetched)
         """),

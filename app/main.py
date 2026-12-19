@@ -27,6 +27,7 @@ from app.api.routes_symbols import router as symbols_router
 from app.core.config import get_settings
 from app.core.cronjob import CronjobManager
 from app.core.observability import DiagnosticContextMiddleware, configure_logging
+from app.db.binance_monitor import TradeJournal
 from app.db.monitoring import Journal
 from app.db.repositories import PostgresEconomicCalendarRepository, PostgresSymbolRepository
 from app.db.session import build_session_factory
@@ -40,6 +41,7 @@ from app.domain.errors import (
     QuoteRequestError,
 )
 from app.domain.streams import MarketStreamProvider
+from app.providers.binance_monitor import BinanceMonitor
 from app.providers.binance_spot import BinanceTickSizes
 from app.providers.binance_spot_stream import build_binance_spot_stream_provider
 from app.providers.finance_calendar import FinanceCalendarProvider
@@ -198,6 +200,7 @@ async def lifespan(application: FastAPI) -> AsyncIterator[None]:
     application.state.twelvedata_market_data_stream_provider = twelvedata_provider
     application.state.yfinance_market_data_stream_provider = yfinance_provider
     application.state.cronjob_manager = cronjob_manager
+    btc_task = None
     try:
         if mt5 is not None:
             await mt5.start()
@@ -207,9 +210,18 @@ async def lifespan(application: FastAPI) -> AsyncIterator[None]:
             await calendar.start()
         if push is not None:
             push.start()
+        if settings.binance_monitoring_enabled:
+            if database is None or not settings.monitoring_token:
+                raise ValueError("Binance monitoring requires DATABASE_URL and MONITORING_TOKEN")
+            btc_task = asyncio.create_task(
+                BinanceMonitor(TradeJournal(database[1]), settings).run()
+            )
         await cronjob_manager.start()
         yield
     finally:
+        if btc_task:
+            btc_task.cancel()
+            await asyncio.gather(btc_task, return_exceptions=True)
         await cronjob_manager.stop()
         if push is not None:
             await push.close()

@@ -13,6 +13,8 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
+from app.db.binance_monitor import STREAM as BTC_STREAM
+from app.db.binance_monitor import Trade
 from app.db.session import get_db_session, get_session_factory
 from app.domain.monitoring import Tick
 
@@ -67,7 +69,7 @@ class Observation(Tick):
     availableAt: datetime
 
 
-class Page(BaseModel):
+class FeedPage(BaseModel):
     streamId: str
     generation: int
     head: int
@@ -76,8 +78,24 @@ class Page(BaseModel):
     ownerEpoch: int
     interestRevision: int
     interested: bool
-    events: list[Observation]
     candleHeads: dict[str, int]
+
+
+class Page(FeedPage):
+    events: list[Observation]
+
+
+class SpotObservation(Trade):
+    seq: int
+    baseline: bool
+    continuityGap: str | None
+    eventTime: datetime
+    receivedAt: datetime
+    availableAt: datetime
+
+
+class SpotPage(FeedPage):
+    events: list[SpotObservation]
 
 
 async def read_page(
@@ -217,6 +235,10 @@ async def replay(
 
 @router.websocket("/live")
 async def live(socket: WebSocket, clock: Clock) -> None:
+    await serve_live(socket, clock, False)
+
+
+async def serve_live(socket: WebSocket, clock: Clock, binance: bool) -> None:
     header = socket.headers.get("authorization", "")
     if not header.startswith("Bearer ") or not authorized(header[7:]):
         await socket.close(code=1008)
@@ -228,7 +250,11 @@ async def live(socket: WebSocket, clock: Clock) -> None:
     try:
         while True:
             async with factory() as db:
-                page = await read_page(db, cursor, generation=generation, clock=clock)
+                page: Page | SpotPage
+                if binance:
+                    page = await spot_page(db, clock, cursor, generation=generation)
+                else:
+                    page = await read_page(db, cursor, generation=generation, clock=clock)
             await asyncio.wait_for(socket.send_text(page.model_dump_json()), 5)
             if page.gap in {"HEAD", "HOLE", "RETENTION", "GENERATION"}:
                 await socket.close(code=1013)
@@ -255,7 +281,7 @@ class NativeBar(BaseModel):
     low: str
     close: str
     volume: str
-    basis: Literal["MT5_NATIVE"]
+    basis: Literal["MT5_NATIVE", "BINANCE_SPOT_LAST"]
     complete: Literal[True]
 
 
@@ -270,10 +296,17 @@ async def candles(
     head: Annotated[int, Query(ge=0, description="Inclusive candleHeads watermark")],
 ) -> list[NativeBar]:
     """Read up to 500 committed native revisions in (after, head]. Never a forming bar."""
+    return await read_bars(db, frame, generation, after, head, False)
+
+
+async def read_bars(
+    db: AsyncSession, frame: str, generation: int, after: int, head: int, binance: bool
+) -> list[NativeBar]:
+    table = "btc_bar" if binance else "monitor_bar"
     rows = (
         await db.execute(
-            text("""
-        SELECT * FROM monitor_bar WHERE generation=:g AND frame=:f
+            text(f"""
+        SELECT * FROM {table} WHERE generation=:g AND frame=:f
         AND change_seq>:a AND change_seq<=:h ORDER BY change_seq LIMIT 500
     """),
             dict(g=generation, f=frame, a=after, h=head),
@@ -298,8 +331,155 @@ async def candles(
             low=r.prices[2],
             close=r.prices[3],
             volume=r.prices[4],
-            basis="MT5_NATIVE",
+            basis="BINANCE_SPOT_LAST" if binance else "MT5_NATIVE",
             complete=True,
         )
         for r in rows
     ]
+
+
+async def spot_page(
+    db: AsyncSession,
+    clock: Callable[[], datetime],
+    after: int | None = None,
+    head: int | None = None,
+    generation: int | None = None,
+    limit: int = 500,
+) -> SpotPage:
+    state = (
+        await db.execute(
+            text("""
+        SELECT s.*,t.payload FROM btc_stream s LEFT JOIN btc_trade t
+          ON t.generation=s.generation AND t.seq=s.head
+        ORDER BY s.generation DESC LIMIT 1
+    """)
+        )
+    ).one()
+    end = state.head if head is None else head
+    cursor = end if after is None else after
+    gap = state.gap
+    events = []
+    if generation is not None and generation != state.generation:
+        gap = "GENERATION"
+    elif cursor < state.first_seq - 1:
+        gap = "RETENTION"
+    elif cursor > end or end > state.head:
+        gap = "HEAD"
+    elif cursor < end:
+        rows = (
+            await db.execute(
+                text("""
+            SELECT * FROM btc_trade WHERE generation=:g AND seq>:cursor AND seq<=:end
+            ORDER BY seq LIMIT :limit
+        """),
+                dict(g=state.generation, cursor=cursor, end=end, limit=limit),
+            )
+        ).all()
+        if [r.seq for r in rows] != list(range(cursor + 1, min(end, cursor + limit) + 1)):
+            gap = "HOLE"
+        else:
+            events = [
+                SpotObservation(
+                    **r.payload,
+                    seq=r.seq,
+                    baseline=r.seq == 1,
+                    continuityGap=None,
+                    eventTime=datetime.fromtimestamp(r.payload["ms"] / 1000, UTC),
+                    receivedAt=r.received_at,
+                    availableAt=r.available_at,
+                )
+                for r in rows
+            ]
+    if not gap:
+        if not state.interested or not state.payload:
+            gap = "WARM_UP"
+        elif (
+            clock().timestamp() - state.payload["ms"] / 1000
+            > get_settings().quote_stale_after_seconds
+        ):
+            gap = "STALE"
+    heads = (
+        await db.execute(
+            text("""
+        SELECT frame,max(change_seq) FROM btc_bar WHERE generation=:g GROUP BY frame
+    """),
+            dict(g=state.generation),
+        )
+    ).all()
+    return SpotPage(
+        streamId=BTC_STREAM,
+        generation=state.generation,
+        head=end,
+        first=state.first_seq,
+        interested=state.interested,
+        ownerEpoch=state.owner_epoch,
+        interestRevision=state.interest_revision,
+        gap=gap,
+        candleHeads={r[0]: r[1] for r in heads},
+        events=events,
+    )
+
+
+@router.get("/binance/head", dependencies=[Depends(require_token)])
+async def spot_head(db: Session, clock: Clock) -> SpotPage:
+    """BTC/USDT Spot LAST committed head and native UTC kline watermarks."""
+    return await spot_page(db, clock)
+
+
+@router.put("/binance/interest", dependencies=[Depends(require_token)])
+async def spot_interest(
+    db: Session,
+    clock: Clock,
+    generation: Annotated[int, Query(gt=0, description="BTC stream generation")],
+    ownerEpoch: Annotated[int, Query(gt=0, description="BE demand owner epoch")],
+    revision: Annotated[int, Query(ge=0, description="Expected interest revision")],
+    enabled: Annotated[bool, Query(description="Aggregate BTC/USDT demand")],
+) -> SpotPage:
+    """Persist demand independently of chart clients. Reject stale owners and revisions."""
+    async with db.begin():
+        changed = await db.scalar(
+            text("""
+            UPDATE btc_stream SET interested=:enabled,owner_epoch=:epoch,
+              interest_revision=interest_revision+1,
+              gap=CASE WHEN gap='HISTORY_CHANGED' THEN gap
+                       WHEN interested<>:enabled THEN 'WARM_UP' ELSE gap END
+            WHERE generation=:g AND generation=(SELECT max(generation) FROM btc_stream)
+            AND owner_epoch<=:epoch AND interest_revision=:r RETURNING generation
+        """),
+            dict(enabled=enabled, epoch=ownerEpoch, g=generation, r=revision),
+        )
+        if not changed:
+            raise HTTPException(409, "Stale BTC interest")
+        return await spot_page(db, clock)
+
+
+@router.get("/binance/replay", dependencies=[Depends(require_token)])
+async def spot_replay(
+    db: Session,
+    clock: Clock,
+    after: Annotated[int, Query(ge=0, description="Exclusive journal sequence")],
+    head: Annotated[int, Query(ge=0, description="Fixed inclusive journal head")],
+    generation: Annotated[int, Query(gt=0, description="BTC stream generation")],
+    limit: Annotated[int, Query(ge=1, le=500, description="Maximum trades")] = 500,
+) -> SpotPage:
+    """BTCUSDT raw trades in (after, head]. Trade IDs differ from journal sequences."""
+    return await spot_page(db, clock, after, head, generation, limit)
+
+
+@router.websocket("/binance/live")
+async def spot_live(socket: WebSocket, clock: Clock) -> None:
+    await serve_live(socket, clock, True)
+
+
+@router.get("/binance/candles", dependencies=[Depends(require_token)])
+async def spot_bars(
+    db: Session,
+    frame: Annotated[
+        Literal["1m", "5m", "15m", "1h"], Query(description="Binance UTC kline interval")
+    ],
+    generation: Annotated[int, Query(gt=0, description="BTC stream generation")],
+    after: Annotated[int, Query(ge=0, description="Exclusive change sequence")],
+    head: Annotated[int, Query(ge=0, description="Inclusive candle head")],
+) -> list[NativeBar]:
+    """Read complete BTCUSDT kline revisions. A missing revision returns HTTP 409."""
+    return await read_bars(db, frame, generation, after, head, True)

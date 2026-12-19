@@ -1016,3 +1016,5 @@ configured backend. GET /v1/economic-calendar remains a persisted read with its 
 ## Monitoring v1 and internal BE subscription
 
 See [monitoring contract](monitoring.md). The internal subscription requires generation, owner epoch and revision. Both monitoring transports carry continuityGap at the affected observation. The existing chart WebSocket stays unchanged.
+
+[Binance Spot BTC/USDT monitoring](binance-monitoring.md) uses a separate authenticated feed under /v1/monitoring/binance. The chart ticker is unchanged.

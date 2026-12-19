@@ -76,6 +76,7 @@ class Settings(BaseSettings):
     finance_calendar_change_probe_seconds: int = Field(default=60, ge=0)
     finance_calendar_lookahead_days: int = Field(default=30, ge=1, le=89)
     economic_calendar_poll_seconds: float = Field(default=300, ge=0)
+    binance_monitoring_enabled: bool = False
     monitoring_token: SecretStr | None = Field(default=None, min_length=32, repr=False)
     mt5_enabled: bool = False
     mt5_tcp_host: str = "0.0.0.0"
