@@ -64,3 +64,21 @@ same trial database. This is a read-only comparison with public REST history.
 Use --after to limit the range. Ensure retained history covers the fixed head.
 Run integration tests against a separate, empty TEST_DATABASE_URL. They reset
 the schema. For the BE test use a separate disposable BE database.
+
+## P2 local driver
+
+Use a separate, empty loopback database named p2* with DATABASE_URL and
+TEST_DATABASE_URL pointing to the same database. Migrate to head. Disable
+BINANCE_MONITORING_ENABLED, MT5_ENABLED and calendar polling. Use a fresh
+MONITORING_TOKEN and start uvicorn app.main:app on 127.0.0.1 with --lifespan off.
+The driver is the only writer. The BE must enable BTC interest before seeding.
+
+Run `uv run python -m scripts.monitoring_btc_p2 outside` to seed LAST 99.
+Wait for the BE to read this baseline. Run the same command with `pair` to
+append LAST 101 and 99 in one transaction with consecutive IDs and identical
+UTC milliseconds. Each batch reuses the committed anchor. Use `repeat` to
+resend just that anchor without advancing the head. Additional `outside`
+commands provide fresh 99 observations. Each `pair` adds two more trades.
+An optional `--at 2026-12-18T09:00:00Z` fixes the observation and receipt
+time for repeatable offline traces. Freshness and database availability time
+remain independent. These synthetic trades establish no exchange coverage.
