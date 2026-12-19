@@ -119,10 +119,8 @@ async def read_page(
             datetime.now(UTC) - state.event_time
         ).total_seconds() > get_settings().quote_stale_after_seconds:
             gap = "STALE"
-        else:
-            # P1 cold-start probe recovered additional ticks behind the anchor.
-            # Keep observations available for audit without asserting continuity.
-            gap = "UNVERIFIED_BASELINE"
+        elif not state.audited_seq:
+            gap = "WARM_UP"
     heads = (
         await db.execute(
             text("""

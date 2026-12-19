@@ -55,6 +55,43 @@ class Journal:
                 )
             return len(removed)
 
+    async def audit_window(self, generation: int) -> list[Tick]:
+        # Overlap the last page to catch insertions between pages.
+        async with self.sessions() as db:
+            rows = (
+                await db.scalars(
+                    text("""
+                SELECT payload FROM monitor_tick WHERE generation=:g AND ms >= (
+                  SELECT ms FROM monitor_tick WHERE generation=:g AND seq=(
+                    SELECT greatest(first_seq,audited_seq-25) FROM monitor_stream
+                    WHERE generation=:g
+                  )
+                ) ORDER BY seq LIMIT 501
+            """),
+                    {"g": generation},
+                )
+            ).all()
+            if len(rows) == 501:
+                rows = [r for r in rows if r["ms"] < rows[-1]["ms"]]
+            return [Tick.model_validate(r) for r in rows]
+
+    async def verify_history(
+        self, generation: int, expected: list[Tick], observed: list[Tick]
+    ) -> None:
+        if not expected or expected != observed:
+            await self.mark("HISTORY_CHANGED", generation)
+            raise Gap("HISTORY_CHANGED")
+        async with self.sessions.begin() as db:
+            last = expected[-1]
+            await db.execute(
+                text("""
+                UPDATE monitor_stream SET audited_seq=greatest(audited_seq,(
+                  SELECT seq FROM monitor_tick WHERE generation=:g AND ms=:ms AND ordinal=:n
+                )) WHERE generation=:g AND gap IS DISTINCT FROM 'HISTORY_CHANGED'
+            """),
+                dict(g=generation, ms=last.ms, n=last.ordinal),
+            )
+
     async def disconnected(self) -> None:
         async with self.sessions.begin() as db:
             await db.execute(
@@ -62,22 +99,33 @@ class Journal:
                 WHERE interested AND gap IS NULL""")
             )
 
-    async def mark(self, reason: str) -> None:
+    async def mark(self, reason: str, generation: int | None = None) -> None:
         async with self.sessions.begin() as db:
             await db.execute(
                 text("""
               WITH changed AS (
                 UPDATE monitor_stream SET gap=:reason
                 WHERE generation=(SELECT max(generation) FROM monitor_stream)
-                AND gap IS DISTINCT FROM :reason RETURNING generation,head)
+                AND generation=coalesce(CAST(:generation AS bigint),generation)
+                AND gap IS DISTINCT FROM 'HISTORY_CHANGED'
+                AND gap IS DISTINCT FROM :reason
+                RETURNING generation,head)
               INSERT INTO monitor_gap(generation,after_seq,reason)
               SELECT generation,head,:reason FROM changed
             """),
-                {"reason": reason},
+                {"reason": reason, "generation": generation},
             )
 
     async def ingest(
-        self, generation: int, page: list[Tick], complete: bool, until: int, received: datetime
+        self,
+        generation: int,
+        page: list[Tick],
+        complete: bool,
+        until: int,
+        received: datetime,
+        *,
+        baseline: bool = False,
+        interest_revision: int | None = None,
     ) -> int:
         try:
             async with self.sessions.begin() as db:
@@ -89,6 +137,14 @@ class Journal:
                         )
                     )
                 ).one()
+                if state.gap == "HISTORY_CHANGED":
+                    raise Gap("HISTORY_CHANGED")
+                if interest_revision is not None and (
+                    not state.interested or state.interest_revision != interest_revision
+                ):
+                    raise Gap("INTEREST")
+                if baseline and (state.head or not page or page[-1].ms != until):
+                    raise Gap("BASELINE")
                 anchor = [Tick.model_validate(t) for t in state.anchor]
                 fresh = reconcile(anchor, page, state.generation, generation, complete)
                 if page[-1].ms > until:
@@ -146,9 +202,12 @@ class Journal:
                 await db.execute(
                     text("""UPDATE monitor_stream SET head=:head,
                     anchor=CAST(:anchor AS jsonb),partition_day=:day,
-                    checked_at=clock_timestamp(),gap=:gap WHERE generation=:g"""),
+                    checked_at=clock_timestamp(),gap=:gap,
+                    audited_seq=CASE WHEN :baseline THEN :head ELSE audited_seq END
+                    WHERE generation=:g"""),
                     dict(
                         head=head,
+                        baseline=baseline,
                         anchor=json.dumps(last),
                         day=day,
                         g=generation,
@@ -157,5 +216,5 @@ class Journal:
                 )
             return head
         except Gap as exc:
-            await self.mark(str(exc))
+            await self.mark(str(exc), generation if str(exc) != "GENERATION" else None)
             raise

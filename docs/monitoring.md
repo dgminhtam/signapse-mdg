@@ -3,7 +3,7 @@
 Local contract, independent of the chart socket. The normative trace is
 [monitoring-v1.json](fixtures/monitoring-v1.json). Consumers pin the same bytes.
 The terminal advertises monitoring version 1, REAL mode and BID on the authenticated
-hello. Only VantageMarkets-Live 13 and XAUUSD are supported here. Generation is
+hello, including the required `probe: true` capability. Only VantageMarkets-Live 13 and XAUUSD are supported here. Generation is
 assigned by MDG for the active mapping and returned by the terminal. Never use the
 adapter alias as broker identity.
 
@@ -21,6 +21,28 @@ needs a fresh generation and baseline. A gap cannot establish a crossing.
 A replayed page starting before the anchor must also match retained earlier rows.
 Session sequence is unrelated to the committed observation sequence.
 
+## Cold start and historical changes
+
+PROBE uses the TICKS request layout but requires no ACK and cannot advance the
+durable cursor. When interest exists with no anchor, MDG enters WARM_UP, samples
+a start group and waits for a later native millisecond. It reads the entire
+inclusive window, then reads the same fixed bounds again five seconds later.
+The start delay (one second) and reread delay are trial settings. A mismatch
+keeps the same interval and compares consecutive reads until they agree.
+Only then can the baseline transaction commit. Compare every tuple in broker
+order including Ask, flags, ordinal and repeated identical ticks. Guard the
+commit by interest revision and generation. No PROBE triggers a chart update.
+
+During acquisition MDG also rechecks committed windows with overlap. An audit
+mismatch latches HISTORY_CHANGED for this generation. It stops quote progress,
+preserves history and keeps independent candle processing available. An old
+connection, retry, interest update or reconnect cannot clear that state.
+The audit cursor is internal progress, not a broker completeness guarantee.
+
+The Live 13 trial found later additions even after two matching reads.
+The current local build retains the entire matching window as audit data. Do not infer tick completeness from a null
+gap. Permission to activate real crossing decisions is still outstanding.
+
 ## BE subscription
 
 Set a dedicated MONITORING_TOKEN (at least 32 characters) for the single BE
@@ -37,7 +59,7 @@ empty events and the fencing head. Subsequent Page frames follow the committed
 sequence. Empty heartbeats convey status. Reconnect from durable state after a
 timeout, overflow or 1013. RETENTION, HEAD, GENERATION or HOLE block replay.
 Other non-null gaps block current eligibility even when observations can be
-stored for audit. UNVERIFIED_BASELINE reflects the unresolved cold-start trace.
+stored for audit. HISTORY_CHANGED blocks quote advancement at both peers.
 The trial trims prefixes older than 24 hours while preserving the anchor. A
 transaction timestamp is not evidence of BE knowledge, which BE records locally.
 

@@ -68,6 +68,7 @@ async def test_commit_and_recovery(database_engine, tmp_path, monkeypatch):
             version=1,
             server=TRACE["server"],
             monitoring=1,
+            probe=True,
             mode="REAL",
             basis="BID",
             service=True,
@@ -78,13 +79,33 @@ async def test_commit_and_recovery(database_engine, tmp_path, monkeypatch):
         )
         writer.write(("HELLO " + "a" * 64 + "\n" + json.dumps(hello) + "\n").encode())
         request = (await asyncio.wait_for(reader.readline(), 5)).decode().strip().split("\t")
+        assert request[0] == "PROBE"
+        expected = await journal.audit_window(1)
+        writer.write(
+            (
+                json.dumps(
+                    dict(
+                        type="ticks",
+                        id=request[1],
+                        generation=1,
+                        seq=1,
+                        complete=True,
+                        until=midnight.ms,
+                        ticks=[t.model_dump() for t in expected],
+                    )
+                )
+                + "\n"
+            ).encode()
+        )
+        request = (await asyncio.wait_for(reader.readline(), 5)).decode().strip().split("\t")
+        assert request[0] == "TICKS"
         assert request[2:] == ["1", str(midnight.ms), "0"]
         # Use an historical, already committed group for an inclusive resend.
         reply = dict(
             type="ticks",
             id=request[1],
             generation=1,
-            seq=1,
+            seq=2,
             complete=True,
             until=midnight.ms,
             ticks=[midnight.model_dump()],
@@ -150,3 +171,63 @@ async def test_commit_and_recovery(database_engine, tmp_path, monkeypatch):
         await writer.wait_closed()
     finally:
         await provider.close()
+
+
+async def test_late_ticks_are_not_acknowledged_or_silently_rewritten(
+    database_engine, tmp_path, monkeypatch
+):
+    factory = async_sessionmaker(database_engine)
+    journal = Journal(factory)
+    token = tmp_path / "token"
+    token.write_text("x" * 64)
+    symbol = SupportedSymbol("XAU/USD", "COMMODITY", PROVIDER, "XAUUSD", True, 2)
+    provider = MT5Provider([symbol], token_file=token, host="127.0.0.1", port=0, journal=journal)
+    async with factory.begin() as db:
+        await db.execute(text("UPDATE monitor_stream SET interested=true"))
+    now = int(to_broker_wall(datetime.now(UTC)).timestamp() * 1000) - 2000
+    rows = [
+        Tick(ms=now + delta, ordinal=0, bid="99", ask="100", flags=flags)
+        for delta, flags in zip(
+            [0, 209, 273, 348, 409, 458, 521, 594, 669, 744],
+            [1030, 1030, 1030, 1030, 1028, 1026, 1030, 1030, 1028, 1030],
+            strict=True,
+        )
+    ]
+    samples = iter([rows[:1], [rows[0], rows[-1]], rows, rows])
+    calls = []
+
+    async def probe(writer, generation, start, end):
+        calls.append((start, end))
+        if len(calls) == 4:
+            async with factory() as db:
+                assert (
+                    await db.execute(text("SELECT head,gap,audited_seq FROM monitor_stream"))
+                ).one() == (0, "WARM_UP", 0)
+                assert await db.scalar(text("SELECT count(*) FROM monitor_tick")) == 0
+        return next(samples)
+
+    async def instant(seconds):
+        pass
+
+    monkeypatch.setattr(provider, "_probe", probe)
+    with monkeypatch.context() as mp:
+        mp.setattr(asyncio, "sleep", instant)
+        await provider._warm_up(None, journal, 1, 0)
+    assert calls[2] == calls[3] == (now, now + 744)
+    async with factory() as db:
+        assert (
+            await db.execute(text("SELECT head,gap,audited_seq FROM monitor_stream"))
+        ).one() == (10, None, 10)
+    assert await journal.audit_window(1) == rows
+    changed = rows.copy()
+    changed.pop(1)
+    with pytest.raises(Gap, match="HISTORY_CHANGED"):
+        await journal.verify_history(1, rows, changed)
+    await journal.mark("TRANSPORT")
+    with pytest.raises(Gap, match="HISTORY_CHANGED"):
+        await journal.ingest(1, rows, True, rows[-1].ms, datetime.now(UTC))
+    async with factory() as db:
+        assert (await db.execute(text("SELECT head,gap FROM monitor_stream"))).one() == (
+            10,
+            "HISTORY_CHANGED",
+        )
