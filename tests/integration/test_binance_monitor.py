@@ -194,7 +194,8 @@ async def test_calendar_window_keeps_actual_availability_and_global_cursor(
                 VALUES ('FOREX','cpi','example','USD',now()-interval '8 seconds','1.2',now(),1),
                        ('FOREX','old','old','USD',now()-interval '3 days',NULL,NULL,2),
                        ('FOREX','later','later','USD',now()+interval '3 days',NULL,NULL,3),
-                       ('FOREX','elsewhere','other','EUR',now(),NULL,NULL,4)
+                       ('FOREX','elsewhere','other','EUR',now(),NULL,NULL,4),
+                       ('FOREX','fc:cpi','alternative','USD',now(),NULL,NULL,5)
             """)
             )
         response = (await http.get(url)).raise_for_status().json()

@@ -9,12 +9,14 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Depends, HTTPException, Query, WebSocket, WebSocketDisconnect
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field
-from sqlalchemy import text
+from sqlalchemy import and_, func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
 from app.db.binance_monitor import STREAM as BTC_STREAM
 from app.db.binance_monitor import Trade
+from app.db.models import EconomicCalendarEventModel
+from app.db.repositories import PostgresEconomicCalendarRepository
 from app.db.session import get_db_session, get_session_factory
 from app.domain.monitoring import Tick
 
@@ -456,23 +458,43 @@ async def spot_calendar(db: Session, clock: Clock) -> CalendarWindow:
     observed = clock()
     start = observed - timedelta(hours=26)
     through = observed + timedelta(hours=24)
-    result = (
-        await db.execute(
-            text("""
-        WITH coverage AS (
-            SELECT max(change_id) AS cursor FROM economic_calendar_events
-            HAVING max(last_seen_at)>:fresh
-               AND min(scheduled_at)<:start AND max(scheduled_at)>:through
+    model = EconomicCalendarEventModel
+    visible = PostgresEconomicCalendarRepository.visible_for(
+        get_settings().economic_calendar_provider
+    )
+    coverage = (
+        select(func.max(model.change_id).label("cursor"))
+        .where(visible)
+        .having(
+            func.max(model.last_seen_at) > observed - timedelta(hours=1),
+            func.min(model.scheduled_at) < start,
+            func.max(model.scheduled_at) > through,
         )
-        SELECT c.cursor,e.calendar_type,e.external_event_id,e.scheduled_at,e.actual,
-               e.first_actual_seen_at,e.last_changed_at,e.change_id
-        FROM coverage c LEFT JOIN economic_calendar_events e
-          ON e.scheduled_at BETWEEN :start AND :through AND e.currency IN ('USD','BTC','USDT')
-        ORDER BY e.change_id
-    """),
-            dict(start=start, through=through, fresh=observed - timedelta(hours=1)),
+        .cte()
+    )
+    query = (
+        select(
+            coverage.c.cursor,
+            model.calendar_type,
+            model.external_event_id,
+            model.scheduled_at,
+            model.actual,
+            model.first_actual_seen_at,
+            model.last_changed_at,
+            model.change_id,
         )
-    ).all()
+        .select_from(coverage)
+        .outerjoin(
+            model,
+            and_(
+                visible,
+                model.scheduled_at.between(start, through),
+                model.currency.in_(("USD", "BTC", "USDT")),
+            ),
+        )
+        .order_by(model.change_id)
+    )
+    result = (await db.execute(query)).all()
     if not result:
         raise HTTPException(503, "Calendar coverage unavailable")
     return CalendarWindow(
