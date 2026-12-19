@@ -45,6 +45,7 @@ STREAM = "VantageMarkets-Live 13/XAUUSD/BID"
 
 
 class Observation(Tick):
+    baseline: bool
     seq: int
     eventTime: datetime
     receivedAt: datetime
@@ -106,6 +107,7 @@ async def read_page(
                 Observation(
                     **r.payload,
                     seq=r.seq,
+                    baseline=r.ms == state.baseline_ms,
                     eventTime=r.event_time,
                     receivedAt=r.received_at,
                     availableAt=r.available_at,
@@ -119,7 +121,7 @@ async def read_page(
             datetime.now(UTC) - state.event_time
         ).total_seconds() > get_settings().quote_stale_after_seconds:
             gap = "STALE"
-        elif not state.audited_seq:
+        elif not state.audited_seq or state.baseline_ms is None:
             gap = "WARM_UP"
     heads = (
         await db.execute(

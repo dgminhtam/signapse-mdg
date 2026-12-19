@@ -145,6 +145,9 @@ class Journal:
                     raise Gap("INTEREST")
                 if baseline and (state.head or not page or page[-1].ms != until):
                     raise Gap("BASELINE")
+                if baseline:
+                    # Keep every ordinal in the last group, never a warm-up transition.
+                    page = [tick for tick in page if tick.ms == until]
                 anchor = [Tick.model_validate(t) for t in state.anchor]
                 fresh = reconcile(anchor, page, state.generation, generation, complete)
                 if page[-1].ms > until:
@@ -203,11 +206,13 @@ class Journal:
                     text("""UPDATE monitor_stream SET head=:head,
                     anchor=CAST(:anchor AS jsonb),partition_day=:day,
                     checked_at=clock_timestamp(),gap=:gap,
+                    baseline_ms=CASE WHEN :baseline THEN :boundary ELSE baseline_ms END,
                     audited_seq=CASE WHEN :baseline THEN :head ELSE audited_seq END
                     WHERE generation=:g"""),
                     dict(
                         head=head,
                         baseline=baseline,
+                        boundary=page[-1].ms,
                         anchor=json.dumps(last),
                         day=day,
                         g=generation,

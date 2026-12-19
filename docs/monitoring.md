@@ -40,8 +40,12 @@ connection, retry, interest update or reconnect cannot clear that state.
 The audit cursor is internal progress, not a broker completeness guarantee.
 
 The Live 13 trial found later additions even after two matching reads.
-The current local build retains the entire matching window as audit data. Do not infer tick completeness from a null
-gap. Permission to activate real crossing decisions is still outstanding.
+Only the last millisecond group of the matching window is committed.
+All its ordinals have baseline=true on live and replay. Initialize from the last
+ordinal. Do not count transitions inside or into the baseline group. Earlier
+observations are discarded. A generation from before the baseline marker stays
+unverified and must not be joined to a new baseline. A null gap is not proof of
+complete broker history. Late additions were also seen after reconnect.
 
 ## BE subscription
 

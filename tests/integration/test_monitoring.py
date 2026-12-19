@@ -11,6 +11,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
+from app.api.routes_monitoring import read_page
 from app.core.config import get_settings
 from app.db.monitor_bars import append_bars
 from app.db.monitoring import DAY, Journal
@@ -193,7 +194,8 @@ async def test_late_ticks_are_not_acknowledged_or_silently_rewritten(
             strict=True,
         )
     ]
-    samples = iter([rows[:1], [rows[0], rows[-1]], rows, rows])
+    rows.append(rows[-1].model_copy(update={"ordinal": 1, "bid": "101", "ask": "102"}))
+    samples = iter([rows[:1], [rows[0], *rows[-2:]], rows, rows])
     calls = []
 
     async def probe(writer, generation, start, end):
@@ -217,10 +219,21 @@ async def test_late_ticks_are_not_acknowledged_or_silently_rewritten(
     async with factory() as db:
         assert (
             await db.execute(text("SELECT head,gap,audited_seq FROM monitor_stream"))
-        ).one() == (10, None, 10)
-    assert await journal.audit_window(1) == rows
+        ).one() == (2, None, 2)
+    assert await journal.audit_window(1) == rows[-2:]
+    next_tick = rows[0].model_copy(update={"ms": now + 900})
+    await journal.ingest(1, [*rows[-2:], next_tick], True, next_tick.ms, datetime.now(UTC))
+    async with factory() as db:
+        page = await read_page(db, 0, 3, 1)
+        assert page.gap is None
+        assert [(t.seq, t.ms, t.baseline) for t in page.events] == [
+            (1, now + 744, True),
+            (2, now + 744, True),
+            (3, now + 900, False),
+        ]
+    rows = await journal.audit_window(1)
     changed = rows.copy()
-    changed.pop(1)
+    changed[1] = rows[1].model_copy(update={"flags": rows[1].flags ^ 128})
     with pytest.raises(Gap, match="HISTORY_CHANGED"):
         await journal.verify_history(1, rows, changed)
     await journal.mark("TRANSPORT")
@@ -228,6 +241,6 @@ async def test_late_ticks_are_not_acknowledged_or_silently_rewritten(
         await journal.ingest(1, rows, True, rows[-1].ms, datetime.now(UTC))
     async with factory() as db:
         assert (await db.execute(text("SELECT head,gap FROM monitor_stream"))).one() == (
-            10,
+            3,
             "HISTORY_CHANGED",
         )
