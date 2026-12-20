@@ -29,6 +29,8 @@ NOW = datetime(2026, 12, 19, tzinfo=UTC)
 async def test_commit_and_recovery(database_engine, tmp_path, monkeypatch):
     factory = async_sessionmaker(database_engine)
     journal = Journal(factory)
+    # Keep historical event times, but receive this replay inside the live 24 h retention window.
+    received = datetime.now(UTC)
     pages = [
         [Tick.model_validate(t).model_copy(update={"ms": t["ms"] - 7 * DAY}) for t in p]
         for p in TRACE["pages"]
@@ -36,16 +38,16 @@ async def test_commit_and_recovery(database_engine, tmp_path, monkeypatch):
     async with factory.begin() as db:
         await db.execute(text("ALTER TABLE monitor_stream ADD CONSTRAINT fail CHECK (head<3)"))
     with pytest.raises(IntegrityError):
-        await journal.ingest(1, pages[0], True, pages[0][-1].ms, NOW)
+        await journal.ingest(1, pages[0], True, pages[0][-1].ms, received)
     async with factory.begin() as db:
         assert await db.scalar(text("SELECT count(*) FROM monitor_tick")) == 0
         assert await db.scalar(text("SELECT head FROM monitor_stream")) == 0
         await db.execute(text("ALTER TABLE monitor_stream DROP CONSTRAINT fail"))
     for page, head in zip(pages, TRACE["heads"], strict=True):
-        assert await journal.ingest(1, page, True, page[-1].ms, NOW) == head
+        assert await journal.ingest(1, page, True, page[-1].ms, received) == head
     last = pages[-1][-1]
     midnight = last.model_copy(update={"ms": (last.ms // DAY + 1) * DAY})
-    assert await journal.ingest(1, [last, midnight], True, midnight.ms, NOW) == 6
+    assert await journal.ingest(1, [last, midnight], True, midnight.ms, received) == 6
     async with factory.begin() as db:
         assert await db.scalar(text("SELECT count(distinct tableoid) FROM monitor_tick")) == 2
         assert await db.scalar(text("SELECT count(*) FROM monitor_gap")) == 0
@@ -164,7 +166,7 @@ async def test_commit_and_recovery(database_engine, tmp_path, monkeypatch):
             assert (await http.get("replay?generation=2&head=5&after=2")).json()[
                 "gap"
             ] == "GENERATION"
-        assert await journal.expire(datetime(2027, 1, 1, tzinfo=UTC)) == 5
+        assert await journal.expire(received + timedelta(hours=25)) == 5
         async with factory() as db:
             assert await db.scalar(text("SELECT first_seq FROM monitor_stream")) == 6
             assert await db.scalar(text("SELECT count(*) FROM monitor_tick")) == 1
