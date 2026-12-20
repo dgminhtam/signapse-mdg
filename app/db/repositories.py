@@ -269,13 +269,9 @@ class PostgresEconomicCalendarRepository:
         return [_to_economic_calendar_event(row) for row in rows]
 
     def _visible(self) -> ColumnElement[bool]:
-        return self.visible_for(self._provider)
-
-    @staticmethod
-    def visible_for(provider: str) -> ColumnElement[bool]:
         model = EconomicCalendarEventModel
         finance = model.external_event_id.startswith("fc:")
-        if provider == "finance_calendar":
+        if self._provider == "finance_calendar":
             return and_(
                 or_(model.calendar_type != "FOREX", finance),
                 model.provenance["status"].astext.is_distinct_from("cancelled"),

@@ -19,7 +19,6 @@ from app.api.routes_candles import router as candles_router
 from app.api.routes_economic_calendar import router as economic_calendar_router
 from app.api.routes_health import router as health_router
 from app.api.routes_historical_price import router as historical_price_router
-from app.api.routes_monitoring import router as monitoring_router
 from app.api.routes_quotes import get_quote_cache
 from app.api.routes_quotes import router as quotes_router
 from app.api.routes_stream import router as stream_router
@@ -27,8 +26,6 @@ from app.api.routes_symbols import router as symbols_router
 from app.core.config import get_settings
 from app.core.cronjob import CronjobManager
 from app.core.observability import DiagnosticContextMiddleware, configure_logging
-from app.db.binance_monitor import TradeJournal
-from app.db.monitoring import Journal
 from app.db.repositories import PostgresEconomicCalendarRepository, PostgresSymbolRepository
 from app.db.session import build_session_factory
 from app.domain.economic_calendar import EconomicCalendarProvider
@@ -41,7 +38,6 @@ from app.domain.errors import (
     QuoteRequestError,
 )
 from app.domain.streams import MarketStreamProvider
-from app.providers.binance_monitor import BinanceMonitor
 from app.providers.binance_spot import BinanceTickSizes
 from app.providers.binance_spot_stream import build_binance_spot_stream_provider
 from app.providers.finance_calendar import FinanceCalendarProvider
@@ -167,7 +163,6 @@ async def lifespan(application: FastAPI) -> AsyncIterator[None]:
             ]
             mt5 = MT5Provider(
                 symbols,
-                journal=Journal(database[1]),
                 token_file=settings.mt5_token_file,
                 host=settings.mt5_tcp_host,
                 port=settings.mt5_tcp_port,
@@ -200,7 +195,6 @@ async def lifespan(application: FastAPI) -> AsyncIterator[None]:
     application.state.twelvedata_market_data_stream_provider = twelvedata_provider
     application.state.yfinance_market_data_stream_provider = yfinance_provider
     application.state.cronjob_manager = cronjob_manager
-    btc_task = None
     try:
         if mt5 is not None:
             await mt5.start()
@@ -210,18 +204,9 @@ async def lifespan(application: FastAPI) -> AsyncIterator[None]:
             await calendar.start()
         if push is not None:
             push.start()
-        if settings.binance_monitoring_enabled:
-            if database is None or not settings.monitoring_token:
-                raise ValueError("Binance monitoring requires DATABASE_URL and MONITORING_TOKEN")
-            btc_task = asyncio.create_task(
-                BinanceMonitor(TradeJournal(database[1]), settings).run()
-            )
         await cronjob_manager.start()
         yield
     finally:
-        if btc_task:
-            btc_task.cancel()
-            await asyncio.gather(btc_task, return_exceptions=True)
         await cronjob_manager.stop()
         if push is not None:
             await push.close()
@@ -275,7 +260,6 @@ def create_app() -> FastAPI:
     application.include_router(economic_calendar_router)
     application.include_router(calendar_webhook_router)
     application.include_router(stream_router)
-    application.include_router(monitoring_router)
     configure_openapi(application, settings)
     return application
 
