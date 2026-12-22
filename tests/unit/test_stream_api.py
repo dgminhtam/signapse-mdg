@@ -227,6 +227,8 @@ def test_stream_route_sends_exact_status_and_quote_events_and_unregisters(
                 "type": "quote",
                 "symbol": "BTC/USD",
                 "price": "0.00",
+                "provider": "TWELVE_DATA",
+                "eventAt": None,
                 "receivedAt": "2026-06-19T10:30:00Z",
             }
 

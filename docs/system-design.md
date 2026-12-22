@@ -536,6 +536,9 @@ receivedAt: UTC datetime
 Provider identity, provider symbol, asset class, volume, provider time, and freshness state are
 not exposed by `GET /v1/quotes`.
 
+The WebSocket quote carries `provider` and nullable `eventAt` from the normalized quote's
+`provider` and `provider_time`. Gateway receipt time stays independent in `receivedAt`.
+
 ### Normalized Candle
 
 ```text

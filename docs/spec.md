@@ -596,9 +596,16 @@ initial quote snapshot; clients needing an initial value use `GET /v1/quotes`.
   "type": "quote",
   "symbol": "BTC/USDT",
   "price": "104250.12",
+  "provider": "BINANCE_SPOT",
+  "eventAt": "2026-06-19T10:30:00.987000Z",
   "receivedAt": "2026-06-19T10:30:01Z"
 }
 ```
+
+Each quote includes the actual provider key and its UTC market timestamp (`eventAt`),
+preserving fractional seconds. If the provider supplies no timestamp, `eventAt` is null.
+`receivedAt` remains the gateway receipt time. Consumers requiring market time must wait
+for a timestamped quote from the expected provider.
 
 ### Status event
 

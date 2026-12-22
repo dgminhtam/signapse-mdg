@@ -75,7 +75,7 @@ def test_stream_quote_payload_is_minimal_and_display_formatted() -> None:
         "XAU/USD",
         Decimal("2934.5678"),
         None,
-        None,
+        datetime(2026, 6, 19, 10, 29, 59, 123000, tzinfo=UTC),
         NOW,
     )
 
@@ -85,6 +85,8 @@ def test_stream_quote_payload_is_minimal_and_display_formatted() -> None:
         "type": "quote",
         "symbol": "XAU/USD",
         "price": "2934.57",
+        "provider": "TWELVE_DATA",
+        "eventAt": "2026-06-19T10:29:59.123000Z",
         "receivedAt": "2026-06-19T10:30:00Z",
     }
     assert quote.price == Decimal("2934.5678")

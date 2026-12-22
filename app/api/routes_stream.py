@@ -226,6 +226,10 @@ def stream_event_payload(
                 event.quote.price,
                 price_display_decimals[event.quote.symbol],
             ),
+            "provider": event.quote.provider,
+            "eventAt": format_datetime(event.quote.provider_time)
+            if event.quote.provider_time is not None
+            else None,
             "receivedAt": format_datetime(event.quote.received_at),
         }
     if isinstance(event, StatusEvent):
