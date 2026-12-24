@@ -1,5 +1,6 @@
 import asyncio
 import logging
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
@@ -8,12 +9,18 @@ import pytest
 from app.cache.candle_cache import CandleCache
 from app.domain.candle_schedules import ProviderFetchSection, get_candle_schedule
 from app.domain.candles import Candle, CandleRequest
-from app.domain.errors import CandleRequestError, DatabaseUnavailableError, ProviderUnavailableError
+from app.domain.errors import (
+    CandleRequestError,
+    DatabaseUnavailableError,
+    HistoricalPriceNotFoundError,
+    ProviderUnavailableError,
+)
 from app.domain.market_sessions import get_market_session_policy
 from app.domain.mt5_time import from_broker_wall
 from app.domain.symbols import SupportedSymbol
 from app.domain.timeframes import get_timeframe
 from app.services.candles import CandleService, _find_gaps, parse_candle_request
+from app.services.historical_prices import HistoricalPriceRequest, HistoricalPriceService
 
 BTC = SupportedSymbol("BTC/USD", "CRYPTO", "TWELVE_DATA", "BTC/USD", True, 2)
 EUR = SupportedSymbol("EUR/USD", "FOREX", "TWELVE_DATA", "EUR/USD", True, 5)
@@ -113,6 +120,38 @@ class FakeProvider:
         del symbol, timeframe, provider_interval
         self.calls.append((start, end, limit))
         return [candle for candle in self.candles if start <= candle.open_time < end]
+
+
+@pytest.mark.parametrize("warm", [False, True])
+@pytest.mark.parametrize("days_before", [2, 5, 9])
+async def test_mt5_historical_price_handles_weekend_and_holiday_with_bounded_daily_scan(
+    warm: bool, days_before: int
+) -> None:
+    mt5 = SupportedSymbol("EUR/USD", "FOREX", "MT5_VANTAGE_DEMO", "EURUSD", True, 5)
+    at = datetime(2026, 11, 1, tzinfo=UTC)
+    # Two empty broker slots at the November boundary. Friday closed at 20:59:59.999 UTC.
+    opened = datetime(2026, 10, 31, 21, tzinfo=UTC) - timedelta(days=days_before)
+    daily = replace(
+        make_candle(opened, symbol=mt5),
+        timeframe="1d",
+        close_time=opened + timedelta(days=1) - timedelta(milliseconds=1),
+    )
+    provider = FakeProvider([] if warm else [daily])
+    repository = FakeRepository([daily] if warm else [], symbol=mt5)
+    candles = CandleService(repository, provider, clock=lambda: at)
+    service = HistoricalPriceService(candles, clock=lambda: at)
+    request = HistoricalPriceRequest(mt5.symbol, at)
+
+    if days_before == 9:
+        with pytest.raises(HistoricalPriceNotFoundError):
+            await service.get_historical_price(request)
+    else:
+        result = await service.get_historical_price(request)
+        assert result.resolution == "1d"
+        assert result.priced_at == opened
+        assert result.price == daily.close
+        assert repository.upserted == ([] if warm else [daily])
+    assert len(provider.calls) <= 6
 
 
 @pytest.mark.parametrize(

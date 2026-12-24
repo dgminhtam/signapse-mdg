@@ -1,5 +1,5 @@
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
@@ -13,6 +13,8 @@ from app.services.candles import (
 )
 
 HISTORICAL_PRICE_RESOLUTIONS = ("1m", "5m", "1h", "1d")
+# At most the current daily bucket and seven preceding broker days.
+MT5_EXTRA_DAILY_BUCKETS = 6
 
 
 @dataclass(frozen=True, slots=True)
@@ -94,6 +96,27 @@ class HistoricalPriceService:
             eligible = [
                 candle for candle in result.candles if candle.complete and candle.close_time <= at
             ]
+            # MT5 schedules include empty weekend and holiday slots. Only extend a
+            # missed daily lookup, without querying the same two slots again.
+            if (
+                not eligible
+                and resolution == "1d"
+                and getattr(selected_symbol, "provider", None) == "MT5_VANTAGE_DEMO"
+            ):
+                result = await self._candle_service.get_candles(
+                    replace(
+                        candle_request,
+                        start=result.start,
+                        end=result.start,
+                        limit=MT5_EXTRA_DAILY_BUCKETS,
+                    ),
+                    resolved_symbol=selected_symbol,
+                )
+                eligible = [
+                    candle
+                    for candle in result.candles
+                    if candle.complete and candle.close_time <= at
+                ]
             if eligible:
                 candle = max(eligible, key=lambda value: value.open_time)
                 return HistoricalPriceResult(
