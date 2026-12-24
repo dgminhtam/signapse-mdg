@@ -1,5 +1,7 @@
 # MT5 runtime on dev
 
+Before accessing DEV, verify the service target in the [Planning access guide](https://github.com/signapse-group/signapse-planing/blob/dev/docs/reference/dev-access.md). The historical cutover below does not authorize starting a second terminal.
+
 Crypto cutover 2026-11-05 supersedes the two USD crypto mappings in the
 original rollout below. MT5 now serves twenty non-crypto symbols; BTC/USDT
 and ETH/USDT use Binance Spot. Update the persistent terminal symbol file

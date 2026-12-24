@@ -1,5 +1,7 @@
 # Deploy MDG to dev
 
+Before accessing DEV, verify the service target in the [Planning access guide](https://github.com/signapse-group/signapse-planing/blob/dev/docs/reference/dev-access.md).
+
 The dev workflow is [`.github/workflows/dev.yml`](../.github/workflows/dev.yml).
 PRs targeting `dev` run lint, formatting, Mypy, unit/OpenAPI tests and PostgreSQL integration
 checks, then build and exercise the runtime image. Pushes to `dev` run those gates, publish
@@ -37,8 +39,7 @@ These are operator prerequisites, not actions performed by editing this reposito
    over existing settings. Audit any remaining local image patches before replacing the image.
    Ensure the database URL points to the MDG database, not the backend database.
 
-The root Compose file now loads runtime values from `.env`; it no longer contains credentials
-or example provider keys. The server's old root `docker-compose.yml` is preserved by CI. Each
+Use the deployed release files. The deployment root need not contain a Compose file. Each
 release receives its own reviewed Compose and deploy script under `releases/<full-commit>/`.
 The deployment uses the server's `.env` and optional override file with those release files.
 Overrides must not replace the image, command, entrypoint, source code or `SOURCE_REVISION`.

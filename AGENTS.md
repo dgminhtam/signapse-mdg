@@ -1,5 +1,7 @@
 # Repository Guidelines
 
+Before accessing DEV, verify the service target in the [Planning access guide](https://github.com/signapse-group/signapse-planing/blob/dev/docs/reference/dev-access.md).
+
 ## Project Structure & Module Organization
 
 This repository contains the FastAPI scaffold and design documentation for the Signapse Market Data Gateway crypto MVP.
