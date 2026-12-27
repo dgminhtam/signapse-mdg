@@ -98,6 +98,22 @@ def test_configuration():
     assert value not in repr(settings)
 
 
+@pytest.mark.parametrize("actual", [None, "", "   ", "-", "—", "--", "N/A", "Pending", "TBD"])
+def test_placeholder_actual_keeps_speech_pending(actual):
+    event = normalize_event(
+        dict(pending, actual=actual, category="central-bank-speeches"), {}, start
+    )
+    assert event.scheduled_at.hour == 13
+    assert event.actual is None and event.actual_observed_at is None
+
+
+@pytest.mark.parametrize("actual", [0, "0", "0%", " 0% "])
+def test_zero_is_a_release(actual):
+    event = normalize_event(dict(pending, actual=actual, unit="%"), {}, start)
+    assert event.actual == "0%"
+    assert event.actual_observed_at == start
+
+
 def test_public_samples():
     old, new = [normalize_event(r, {}, start) for r in (completed, pending)]
     assert old.actual == "3.7% y/y" and old.previous == "3.4% y/y" and old.forecast is None

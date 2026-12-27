@@ -85,6 +85,7 @@ async def test_economic_calendar_serializes_public_contract(client: AsyncClient)
         "impact": "HIGH",
         "scheduledAt": "2026-07-03T12:30:00Z",
         "actual": "210K",
+        "firstActualSeenAt": None,
         "forecast": "190K",
         "previous": "175K",
         "revision": None,

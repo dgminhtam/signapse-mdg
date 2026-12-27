@@ -329,6 +329,21 @@ filters UTC bounds and commits through the same repository. A null incoming figu
 preserves the last recorded value. GET selects the configured namespace before paging.
 [Runbook and limitations](finance-calendar.md) and [ADR 0006](adr/0006-finance-calendar.md).
 
+The calendar writer trigger serializes transactions before assigning change IDs. Lifecycle
+replay reads the latest version of each occurrence, including retained cancellations.
+The original changes route continues to hide cancelled rows. A confirmed cancellation is
+terminal for that key. A later conflicting active snapshot makes coverage uncertain.
+Outbox notifications and changes commit together, including status-only changes.
+
+Migration 0025 creates an empty per-provider coverage table. A refresh records IN_PROGRESS
+before fetching pages. A superseded attempt cannot publish over a newer attempt. The writer
+commits the reconciled UTC window and its lifecycle cursor together with the events.
+A failed fetch or rolled-back write cannot advance the success time. An interrupted worker
+leaves untrusted evidence until a new full refresh succeeds. The initial migration never
+derives coverage or release times from historical rows. Deploy migration before readers.
+For an application rollback leave the additive table in place and suspend Alert evaluation
+until a new producer has reconciled the window.
+
 The default MT5 adapter starts a dedicated listener and requires MT5_TOKEN_FILE. Default calendar port 9002 is
 separate from quote port 9001; both MQL5 Services share one MT5/Wine terminal.
 
@@ -711,6 +726,7 @@ ON market_data_candles (provider, provider_symbol, timeframe, open_time);
 | `STREAM_IDLE_GRACE_SECONDS` | `5` | Delay before closing unused upstream interests. |
 | `STREAM_FRESHNESS_CHECK_SECONDS` | `1` | Freshness monitor interval. |
 | `ECONOMIC_CALENDAR_POLL_SECONDS` | `300` | Background calendar refresh interval; `0` disables registration. |
+| `ECONOMIC_CALENDAR_STALE_AFTER_SECONDS` | `1807` | Exclusive freshness deadline in seconds after the last fully reconciled Calendar refresh. |
 
 ## 11. Error Handling
 

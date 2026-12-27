@@ -22,6 +22,7 @@ class EconomicCalendarEvent:
     first_seen_at: datetime
     last_seen_at: datetime
     last_changed_at: datetime
+    first_actual_seen_at: datetime | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -42,6 +43,17 @@ class EconomicCalendarFetchedEvent:
     news_url: str | None = None
     provenance: dict[str, object] | None = None
     actual_observed_at: datetime | None = None
+
+
+class CalendarBatch(list[EconomicCalendarFetchedEvent]):
+    """One traversal, including evidence which cannot be stored as scheduled events."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.cancelled_ids: set[str] = set()
+        self.uncertain = False
+        self.window: tuple[datetime, datetime] | None = None
+        self.attempt: datetime | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -75,7 +87,22 @@ class EconomicCalendarResult:
     events: list[EconomicCalendarEvent]
 
 
+@dataclass(frozen=True, slots=True)
+class CalendarLifecycleChange:
+    change_id: int
+    key: str
+    event: EconomicCalendarEvent | None
+
+
 class EconomicCalendarRepository(Protocol):
+    async def lifecycle_changes(
+        self, after: int, limit: int
+    ) -> tuple[list[CalendarLifecycleChange], int, bool]: ...
+
+    async def start_refresh(self) -> datetime: ...
+
+    async def fail_refresh(self, attempt: datetime) -> None: ...
+
     async def changes(
         self, after: int, limit: int
     ) -> tuple[list[EconomicCalendarEvent], int, bool]: ...

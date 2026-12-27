@@ -508,6 +508,7 @@ Response:
       "impact": "HIGH",
       "scheduledAt": "2026-07-03T12:30:00Z",
       "actual": "210K",
+      "firstActualSeenAt": null,
       "forecast": "190K",
       "previous": "175K",
       "revision": null,
@@ -1014,8 +1015,32 @@ Configured quote/candle limits and cache thresholds are reflected in operation m
 The optional [Finance Calendar webhook](finance-calendar.md) accepts signed deliveries on
 POST /v1/webhooks/finance-calendar. HTTP 204 confirms durable acceptance or duplication.
 A refresh reads the authoritative window before pushing a signed invalidation to the
-configured backend. GET /v1/economic-calendar remains a persisted read with its existing shape.
+configured backend. List and changes remain persisted reads.
 
 ## Đồng bộ lịch với BE
 
-Đọc toàn bộ lịch đang công bố từ mốc 0, sau đó chỉ lấy sự kiện mới hoặc thay đổi. Không giới hạn ngày công bố, không phát bản ghi xóa. Giữ quy tắc hiển thị theo nguồn. Webhook báo BE đọc sau mốc đã lưu.
+`GET /v1/economic-calendar/changes` giữ quy tắc hiển thị của danh sách, không giới hạn ngày
+công bố và không phát bản ghi hủy. Cả hai API luôn trả thêm `firstActualSeenAt` (R) theo UTC.
+R là lúc MDG nhận trang có Actual hợp lệ đầu tiên trong lượt ghi thành công. Zero có hoặc
+không có đơn vị đều hợp lệ. Placeholder và giá trị trống không xác lập R. Revision, retry,
+khởi động lại và thay đổi forecast không dời R. Kỳ cũ có Actual nhưng thiếu R giữ null.
+Không suy R từ giờ dự kiến S, giờ thấy lịch hay thời điểm đồng bộ. Speech thiếu Actual
+vẫn có thể dùng S. Với khoảng D, Recently released xét T−D < R ≤ T.
+
+### Phục hồi lịch cho Alert
+
+- Đọc `GET /v1/economic-calendar/lifecycle/changes` bằng checkpoint riêng từ 0.
+  Mỗi trang chứa trạng thái mới nhất theo key, tăng dần theo changeId. Khoảng trống giữa
+  các số hợp lệ. Áp dụng lại cùng phiên bản không có tác dụng. Lưu cursor sau khi đã áp
+  dụng cả trang. Đọc tiếp với after=cursor nếu hasMore. Webhook chỉ báo cần đọc lại.
+- UPSERT cùng key thay S và phiên bản. Hai key khác nhau vẫn là hai kỳ dù trùng giờ và
+  tiền tệ. CANCELLED giữ key và phiên bản, event null. Bỏ mọi mốc chờ của kỳ đã hủy.
+  Trước khi thực thi, consumer kiểm tra lại phiên bản và trạng thái kỳ. Không ghép tên,
+  suy hủy từ dòng vắng mặt hoặc dùng cursor cũ của API changes để khởi tạo.
+- Đọc lại `GET /v1/economic-calendar/coverage` sau khi áp dụng. Chỉ kết luận lịch rỗng
+  nếu complete và fresh, còn trước freshUntil, toàn bộ khoảng cần xét nằm trong [from,to)
+  và đã áp dụng đến ít nhất asOfCursor. Nếu chưa bắt kịp, đọc tiếp rồi kiểm tra lại.
+  Nếu không xác nhận được, giữ UNKNOWN kể cả khi phủ định. BE xử lý logic kết hợp
+  (FALSE quyết định AND, TRUE quyết định OR). Impact null không khớp mức nào.
+- Phạm vi được chứng nhận chỉ gồm macro và crypto được hỗ trợ của Finance Calendar.
+  Không gộp dữ liệu MT5 lịch sử. Xem [hướng dẫn vận hành](finance-calendar.md).

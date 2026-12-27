@@ -48,6 +48,11 @@ class EconomicCalendarEventResponse(BaseModel):
     impact: str | None = Field(description="Upstream impact label; null when unavailable.")
     scheduled_at: UtcTimestamp = Field(description="Scheduled event time in UTC.")
     actual: str | None = Field(description="Reported actual value as upstream text, nullable.")
+    first_actual_seen_at: UtcTimestamp | None = Field(
+        description="UTC time MDG first observed a valid actual (including zero) in a "
+        "successfully committed batch. Immutable across revisions and retries. Null when "
+        "unknown, including historical actuals without an observation timestamp."
+    )
     forecast: str | None = Field(description="Forecast value as upstream text, nullable.")
     previous: str | None = Field(
         description="Prior period at recorded vintage, nullable. Original print is not guaranteed."
@@ -215,6 +220,9 @@ def _event_response(event: EconomicCalendarEvent) -> EconomicCalendarEventRespon
         impact=event.impact,
         scheduled_at=format_datetime(event.scheduled_at),
         actual=event.actual,
+        first_actual_seen_at=(
+            format_datetime(event.first_actual_seen_at) if event.first_actual_seen_at else None
+        ),
         forecast=event.forecast,
         previous=event.previous,
         revision=event.revision,
@@ -234,6 +242,31 @@ class CalendarChanges(BaseModel):
     hasMore: bool = Field(description="Read again with after=cursor while true.")
 
 
+CALENDAR_PAGE_PARAMETERS = {
+    "parameters": [
+        query_parameter(
+            "after",
+            "Exclusive change cursor, zero for initial sync.",
+            {"type": "integer", "minimum": 0, "maximum": 9223372036854775807, "default": 0},
+            example=0,
+        ),
+        query_parameter(
+            "limit",
+            "Maximum events per page.",
+            {"type": "integer", "minimum": 1, "maximum": MAX_LIMIT, "default": DEFAULT_LIMIT},
+            example=1000,
+        ),
+    ]
+}
+
+
+def parse_calendar_page(request: Request) -> tuple[int, int]:
+    raw = request.query_params.get("after", "0").strip()
+    if not raw.isascii() or not raw.isdecimal() or len(raw) > 19 or int(raw) > 9223372036854775807:
+        raise EconomicCalendarRequestError("INVALID_CURSOR", "Invalid calendar cursor.")
+    return int(raw), parse_limit(request.query_params.get("limit"))
+
+
 @router.get(
     "/economic-calendar/changes",
     summary="Read calendar updates in commit order",
@@ -241,22 +274,7 @@ class CalendarChanges(BaseModel):
     "Resume after the last successfully applied cursor. Returns the latest state per key, "
     "without deletion records. Uses the same source visibility as /v1/economic-calendar. "
     "Changes during traversal can repeat a key. Upsert by key. " + RAW_QUERY_DESCRIPTION,
-    openapi_extra={
-        "parameters": [
-            query_parameter(
-                "after",
-                "Exclusive change cursor, zero for initial sync.",
-                {"type": "integer", "minimum": 0, "maximum": 9223372036854775807, "default": 0},
-                example=0,
-            ),
-            query_parameter(
-                "limit",
-                "Maximum events per page.",
-                {"type": "integer", "minimum": 1, "maximum": MAX_LIMIT, "default": DEFAULT_LIMIT},
-                example=1000,
-            ),
-        ]
-    },
+    openapi_extra=CALENDAR_PAGE_PARAMETERS,
     responses={
         400: error_response(
             "Invalid cursor or limit.", "INVALID_CURSOR", "Invalid calendar cursor."
@@ -268,12 +286,7 @@ async def get_calendar_changes(
     request: Request,
     repository: Annotated[EconomicCalendarRepository, Depends(get_economic_calendar_repository)],
 ) -> CalendarChanges:
-    raw = request.query_params.get("after", "0").strip()
-    if not raw.isascii() or not raw.isdecimal() or len(raw) > 19 or int(raw) > 9223372036854775807:
-        raise EconomicCalendarRequestError("INVALID_CURSOR", "Invalid calendar cursor.")
-    events, cursor, more = await repository.changes(
-        int(raw), parse_limit(request.query_params.get("limit"))
-    )
+    events, cursor, more = await repository.changes(*parse_calendar_page(request))
     return CalendarChanges(
         events=[_event_response(event) for event in events], cursor=cursor, hasMore=more
     )

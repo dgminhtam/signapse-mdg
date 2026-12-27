@@ -14,6 +14,8 @@ from app.api.errors import (
     unexpected_error_handler,
 )
 from app.api.openapi import INTERNAL_ERROR_RESPONSE, configure_openapi
+from app.api.routes_calendar_coverage import router as calendar_coverage_router
+from app.api.routes_calendar_lifecycle import router as calendar_lifecycle_router
 from app.api.routes_calendar_webhook import router as calendar_webhook_router
 from app.api.routes_candles import router as candles_router
 from app.api.routes_economic_calendar import router as economic_calendar_router
@@ -97,7 +99,11 @@ async def lifespan(application: FastAPI) -> AsyncIterator[None]:
             lookahead_days=settings.finance_calendar_lookahead_days
             if calendar is None
             else LOOKAHEAD_DAYS,
-            repository=PostgresEconomicCalendarRepository(database[1], notifications=notifications),
+            repository=PostgresEconomicCalendarRepository(
+                database[1],
+                provider=settings.economic_calendar_provider,
+                notifications=notifications,
+            ),
             provider_name="FINANCE_CALENDAR" if calendar is None else "MT5_CALENDAR",
         )
         if notifications is not None:
@@ -258,6 +264,8 @@ def create_app() -> FastAPI:
     application.include_router(candles_router)
     application.include_router(historical_price_router)
     application.include_router(economic_calendar_router)
+    application.include_router(calendar_lifecycle_router)
+    application.include_router(calendar_coverage_router)
     application.include_router(calendar_webhook_router)
     application.include_router(stream_router)
     configure_openapi(application, settings)

@@ -26,6 +26,13 @@ async def client(application: FastAPI) -> AsyncIterator[AsyncClient]:
     ("path", "query_names", "required", "statuses"),
     [
         ("/v1/economic-calendar/changes", {"after", "limit"}, set(), {"200", "400", "503", "500"}),
+        (
+            "/v1/economic-calendar/lifecycle/changes",
+            {"after", "limit"},
+            set(),
+            {"200", "400", "503", "500"},
+        ),
+        ("/v1/economic-calendar/coverage", set(), set(), {"200", "503", "500"}),
         ("/health", set(), set(), {"200", "500"}),
         ("/ready", set(), set(), {"200", "503", "500"}),
         ("/v1/symbols", set(), set(), {"200", "503", "500"}),
@@ -85,6 +92,11 @@ async def test_openapi_distinguishes_optional_output_from_required_nullable(
     assert mappings["type"] == "array"
     assert "anyOf" not in mappings
     event = schemas["EconomicCalendarEventResponse"]
+    assert "firstActualSeenAt" in event["required"]
+    assert {
+        (branch["type"], branch.get("format"))
+        for branch in event["properties"]["firstActualSeenAt"]["anyOf"]
+    } == {("string", "date-time"), ("null", None)}
     assert "currency" in event["required"]
     assert {branch["type"] for branch in event["properties"]["currency"]["anyOf"]} == {
         "string",
