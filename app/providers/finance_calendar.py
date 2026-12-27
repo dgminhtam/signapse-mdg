@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import re
 import time
 from collections import Counter
 from datetime import UTC, datetime, timedelta
@@ -12,7 +13,7 @@ import httpx
 from pydantic import SecretStr
 
 from app.core.observability import log_event
-from app.domain.economic_calendar import EconomicCalendarFetchedEvent
+from app.domain.economic_calendar import CalendarBatch, EconomicCalendarFetchedEvent
 from app.domain.errors import ProviderUnavailableError
 
 logger = logging.getLogger(__name__)
@@ -56,6 +57,16 @@ def _text(value: object) -> str:
     if not isinstance(value, str) or not value.strip():
         raise ValueError("Invalid calendar text")
     return value.strip()
+
+
+def _actual(value: object, unit: object) -> str | None:
+    # Check the value before appending a unit. Empty strings, dashes, N/A and
+    # pending labels carry no figure. Preserve the upstream scale and precision.
+    if type(value) in (int, float):
+        value = str(value)
+    if isinstance(value, str) and not re.match(r"^[+−-]?[.,]?[0-9]", value.strip()):
+        return None
+    return _figure(value, unit)
 
 
 def _figure(value: object, unit: object) -> str | None:
@@ -109,7 +120,7 @@ def _previous(row: Row, unit: object) -> tuple[str | None, str | None]:
 
 
 def normalize_event(
-    row: Row, attribution: object, observed: datetime
+    row: Row, attribution: object, observed: datetime, *, batch: CalendarBatch | None = None
 ) -> EconomicCalendarFetchedEvent | None:
     currency: str | None
     crypto = row["category"] == "crypto"
@@ -126,8 +137,13 @@ def normalize_event(
         currency = CURRENCIES.get(row.get("country") or "")
     else:
         return None
-    raw = row["release_at_utc"]
+    raw = row.get("release_at_utc")
     if raw is None or row.get("time_precision") not in {None, "minute", "second"}:
+        if batch is not None:
+            if row.get("status") == "cancelled":
+                batch.cancelled_ids.add("fc:" + _text(row["id"]))
+            else:
+                batch.uncertain = True
         return None
     scheduled = datetime.fromisoformat(_text(raw))
     if scheduled.tzinfo is None:
@@ -138,7 +154,7 @@ def normalize_event(
     def unit(field: str) -> object:
         return (quality.get(field) or {}).get("unit") or row.get("unit")
 
-    actual = _figure(row.get("actual"), unit("actual"))
+    actual = _actual(row.get("actual"), unit("actual"))
     forecast = _figure(row.get("consensus"), unit("consensus"))
     previous, revision = _previous(row, unit("prior"))
     provenance = {
@@ -340,7 +356,7 @@ class FinanceCalendarProvider:
         lower = (start - timedelta(days=1)).date().isoformat()
         upper = end.date().isoformat()
         seen: set[str] = set()
-        events = []
+        events = CalendarBatch()
         missing: Counter[str] = Counter()
         total = None
         for page in range(1, MAX_PAGES + 1):
@@ -369,9 +385,13 @@ class FinanceCalendarProvider:
                 if identifier in seen:
                     raise ValueError
                 seen.add(identifier)
-                event = normalize_event(row, data["attribution"], observed)
+                event = normalize_event(row, data["attribution"], observed, batch=events)
                 if event is None or not start <= event.scheduled_at < end:
+                    if event is not None and row.get("status") == "cancelled":
+                        events.cancelled_ids.add(event.external_event_id)
                     continue
+                if row.get("data_stale") is True:
+                    events.uncertain = True
                 events.append(event)
                 missing.update(
                     k
@@ -389,7 +409,7 @@ class FinanceCalendarProvider:
                     skipped_count=total - len(events),
                     missing_fields=[f"{k}={v}" for k, v in missing.items()],
                 )
-                if not events:
+                if not events and not events.cancelled_ids and not events.uncertain:
                     raise ValueError
                 return events
         raise ValueError

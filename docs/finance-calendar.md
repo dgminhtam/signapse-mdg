@@ -83,9 +83,10 @@ Giữ chuỗi số, dấu âm, zero và đơn vị theo data_quality.fields ho�
 (ví dụ 3.7% y/y, 0K, -25 bps). Không quy đổi thang đo. Null ở lần đọc sau giữ số đã lưu.
 Các mốc firstSeenAt, lastSeenAt, lastChangedAt do DB quản lý. first_actual_seen_at
 ghi lần nhận trang có Actual đầu tiên trong một lượt commit thành công.
-Event cancelled có giờ chính xác được ẩn khi đọc. Nếu nguồn bỏ hẳn event, chuyển sang
-không giờ hoặc dời ra ngoài cửa sổ, hàng cũ có thể vẫn còn. Rà soát last_seen_at trước
-khi kết luận. Không có tombstone tự động. Cửa sổ ngắn cũng có thể bỏ lỡ revision muộn.
+List và changes cũ ẩn kỳ đã hủy. Lifecycle giữ bản ghi CANCELLED theo key, kể cả khi
+nguồn xác nhận hủy không kèm giờ nhưng ID xác định duy nhất một kỳ đã lưu. Nếu kỳ
+biến mất, đổi ID chưa xác minh hoặc mất giờ, không tự hủy. Hàng cũ có thể vẫn còn.
+Cửa sổ ngắn cũng có thể bỏ lỡ revision muộn. Khi không có phân loại, impact là null.
 
 ## Request, quota và phục hồi
 
@@ -235,4 +236,22 @@ cộng số batch do webhook, thay đổi, retry và pagination. BE không chạ
 
 Độ trễ sau thông báo còn phụ thuộc nguồn, HTTP và commit. Không cam kết realtime.
 Không tự xóa dữ liệu khi thay đổi nằm ngoài cửa sổ hoặc khi sự kiện biến mất.
-Chưa có tombstone từ MDG sang BE nên cần rà soát các bản ghi đã nhập nếu nguồn hủy.
+
+## Kiểm tra đồng bộ Alert
+
+Sau migration 0025, coverage bắt đầu ở UNKNOWN. Lượt đang chạy là IN_PROGRESS.
+Lỗi tải hoặc lỗi ghi trả FAILED nếu ghi được trạng thái lỗi. Khi worker dừng giữa
+chừng, IN_PROGRESS vẫn chặn kết luận âm. INCOMPLETE cho biết còn dữ liệu chưa đối
+soát, ví dụ một kỳ đang hoạt động trong cửa sổ bị mất hoặc có giờ chưa xác định.
+Các trạng thái này giữ mốc thành công cũ để điều tra. Chỉ SUCCESS sau khi đối soát
+đủ mới xác nhận cửa sổ mới. Không lấy kết quả probe hoặc thời điểm webhook thay thế.
+
+SIGN-980 đo 120 khoảng refresh trên DEV, p50 901,692 giây và max 903,160 giây.
+Mặc định ECONOMIC_CALENDAR_STALE_AFTER_SECONDS là 1807 (làm tròn lên hai lần max).
+Đo lại khi thay đổi nhịp poll, quota hoặc nguồn. Đúng lúc freshUntil thì đã stale.
+
+Đọc [quy tắc checkpoint](spec.md#phục-hồi-lịch-cho-alert) và OpenAPI của đúng build.
+Khi kiểm tra DEV, đọc lifecycle từ 0, lặp một trang rồi đọc tiếp đến hasMore=false.
+So cursor đã áp dụng với asOfCursor và kiểm tra lại coverage. Với dữ liệu chưa chắc
+chắn, kiểm tra lần refresh kế tiếp, đối chiếu kỳ thiếu và giờ nguồn trong cửa sổ.
+Không sửa timestamp, tự ghép key hoặc gửi webhook giả để ép SUCCESS.

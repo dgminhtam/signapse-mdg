@@ -6,7 +6,11 @@ from datetime import UTC, datetime, timedelta
 
 from app.core.cronjob import Cronjob
 from app.core.observability import log_event
-from app.domain.economic_calendar import EconomicCalendarProvider, EconomicCalendarRepository
+from app.domain.economic_calendar import (
+    CalendarBatch,
+    EconomicCalendarProvider,
+    EconomicCalendarRepository,
+)
 
 CALENDAR_TYPES = ("FOREX",)
 LOOKBACK_DAYS = 2
@@ -50,10 +54,26 @@ class EconomicCalendarRefreshService:
         )
         start = today - timedelta(days=LOOKBACK_DAYS)
         end = today + timedelta(days=self._lookahead_days)
-        events = []
-        for calendar_type in CALENDAR_TYPES:
-            events.extend(await self._provider.fetch_events(calendar_type, start, end))
-        await self._repository.upsert_events(events)
+        # A durable in-flight marker makes a crash fail closed. The successful
+        # checkpoint is committed by upsert_events in the same transaction as the rows.
+        attempt = (
+            await self._repository.start_refresh()
+            if self._provider_name == "FINANCE_CALENDAR"
+            else None
+        )
+        try:
+            for calendar_type in CALENDAR_TYPES:
+                events = await self._provider.fetch_events(calendar_type, start, end)
+                if attempt is not None:
+                    if not isinstance(events, CalendarBatch):
+                        raise ValueError("Missing calendar traversal evidence")
+                    events.attempt = attempt
+                    events.window = (start, end)
+                await self._repository.upsert_events(events)
+        except Exception:
+            if attempt is not None:
+                await self._repository.fail_refresh(attempt)
+            raise
         self.last_snapshot_start = now
         log_event(
             logger,

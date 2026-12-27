@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.observability import failure_metadata, log_event, log_failure
 from app.db.models import (
+    CalendarCoverageModel,
     CalendarDelivery,
     EconomicCalendarEventModel,
     MarketDataCandleModel,
@@ -19,6 +20,8 @@ from app.db.models import (
 )
 from app.domain.candles import Candle
 from app.domain.economic_calendar import (
+    CalendarBatch,
+    CalendarLifecycleChange,
     EconomicCalendarEnrichment,
     EconomicCalendarEnrichmentCandidate,
     EconomicCalendarEvent,
@@ -220,6 +223,76 @@ class PostgresCandleRepository:
             )
 
 
+def calendar_lifecycle_scope(provider: str) -> ColumnElement[bool]:
+    """Keep replay and its coverage watermark in the same identity namespace."""
+    model = EconomicCalendarEventModel
+    finance = model.external_event_id.startswith("fc:")
+    if provider == "finance_calendar":
+        return and_(finance, model.provenance["excluded_reason"].astext.is_(None))
+    return ~finance
+
+
+async def apply_cancellations(session: AsyncSession, batch: CalendarBatch) -> int:
+    """Apply confirmed IDs without a precise time only to unambiguous known keys."""
+    model = EconomicCalendarEventModel
+    # Same transaction lock as the calendar_writer trigger, even for an all-cancel batch.
+    await session.execute(select(func.pg_advisory_xact_lock(20261214, 24)))
+    rows = await session.scalars(
+        select(model).where(
+            calendar_lifecycle_scope("finance_calendar"),
+            model.external_event_id.in_(batch.cancelled_ids),
+        )
+    )
+    matches: dict[str, list[EconomicCalendarEventModel]] = {}
+    for row in rows:
+        matches.setdefault(row.external_event_id, []).append(row)
+    updated = 0
+    for identifier in batch.cancelled_ids:
+        candidates = matches.get(identifier, [])
+        if len(candidates) != 1:
+            batch.uncertain = True
+            continue
+        row = candidates[0]
+        provenance = row.provenance or {}
+        if provenance.get("status") != "cancelled":
+            row.provenance = {**provenance, "status": "cancelled"}
+            row.last_seen_at = row.last_changed_at = datetime.now(UTC)
+            updated += 1
+    await session.flush()
+    return updated
+
+
+async def _finish_coverage(
+    session: AsyncSession, coverage: CalendarCoverageModel, batch: CalendarBatch
+) -> None:
+    assert batch.window is not None
+    start, end = batch.window
+    model = EconomicCalendarEventModel
+    scope = calendar_lifecycle_scope("finance_calendar")
+    # Inserts and upserts both stamp last_seen_at with PostgreSQL transaction time.
+    # An older active row in this window is missing, never implicitly cancelled.
+    missing = await session.scalar(
+        select(model.id)
+        .where(
+            scope,
+            model.scheduled_at >= start,
+            model.scheduled_at < end,
+            model.provenance["status"].astext.is_distinct_from("cancelled"),
+            model.last_seen_at != func.now(),
+        )
+        .limit(1)
+    )
+    coverage.as_of_cursor = (
+        await session.scalar(select(func.max(model.change_id)).where(scope)) or 0
+    )
+    if missing is not None or batch.uncertain:
+        coverage.last_attempt_status = "INCOMPLETE"
+        return
+    coverage.window_start, coverage.window_end = start, end
+    coverage.last_successful_sync_at = await session.scalar(select(func.clock_timestamp()))
+    coverage.last_attempt_status = "SUCCESS"
+
+
 class PostgresEconomicCalendarRepository:
     def __init__(
         self,
@@ -301,12 +374,90 @@ class PostgresEconomicCalendarRepository:
             len(rows) > limit,
         )
 
+    async def lifecycle_changes(
+        self, after: int, limit: int
+    ) -> tuple[list[CalendarLifecycleChange], int, bool]:
+        model = EconomicCalendarEventModel
+        statement = (
+            select(model)
+            .where(calendar_lifecycle_scope(self._provider), model.change_id > after)
+            .order_by(model.change_id)
+            .limit(limit + 1)
+        )
+        try:
+            async with self._session_factory() as session:
+                rows = (await session.scalars(statement)).all()
+        except SQLAlchemyError as exc:
+            _raise_database_failure(exc, operation="economic_calendar.lifecycle", write=False)
+        page = [
+            CalendarLifecycleChange(
+                row.change_id,
+                f"{row.calendar_type}:{row.external_event_id}",
+                None
+                if (row.provenance or {}).get("status") == "cancelled"
+                else _to_economic_calendar_event(row),
+            )
+            for row in rows[:limit]
+        ]
+        return page, page[-1].change_id if page else after, len(rows) > limit
+
+    async def start_refresh(self) -> datetime:
+        model = CalendarCoverageModel
+        statement = insert(model).values(
+            provider="finance_calendar",
+            last_attempt_at=func.clock_timestamp(),
+            last_attempt_status="IN_PROGRESS",
+            as_of_cursor=0,
+        )
+        try:
+            async with self._session_factory.begin() as session:
+                return (
+                    await session.execute(
+                        statement.on_conflict_do_update(
+                            index_elements=[model.provider],
+                            set_={
+                                "last_attempt_at": func.clock_timestamp(),
+                                "last_attempt_status": "IN_PROGRESS",
+                            },
+                        ).returning(model.last_attempt_at)
+                    )
+                ).scalar_one()
+        except SQLAlchemyError as exc:
+            _raise_database_failure(exc, operation="economic_calendar.start_refresh", write=True)
+
+    async def fail_refresh(self, attempt: datetime) -> None:
+        model = CalendarCoverageModel
+        try:
+            async with self._session_factory.begin() as session:
+                await session.execute(
+                    update(model)
+                    .where(
+                        model.provider == "finance_calendar",
+                        model.last_attempt_at == attempt,
+                        model.last_attempt_status == "IN_PROGRESS",
+                    )
+                    .values(last_attempt_status="FAILED")
+                )
+        except SQLAlchemyError as exc:
+            _raise_database_failure(exc, operation="economic_calendar.fail_refresh", write=True)
+
     async def upsert_events(self, events: list[EconomicCalendarFetchedEvent]) -> None:
-        if not events:
+        if not events and not isinstance(events, CalendarBatch):
             return
         inserted = updated = 0
         try:
             async with self._session_factory.begin() as session:
+                coverage = None
+                if isinstance(events, CalendarBatch) and events.attempt is not None:
+                    coverage = await session.get(
+                        CalendarCoverageModel, "finance_calendar", with_for_update=True
+                    )
+                    if (
+                        coverage is None
+                        or coverage.last_attempt_at != events.attempt
+                        or coverage.last_attempt_status != "IN_PROGRESS"
+                    ):
+                        raise ValueError("Superseded calendar refresh")
                 for event in events:
                     statement = insert(EconomicCalendarEventModel).values(
                         calendar_type=event.calendar_type,
@@ -324,7 +475,9 @@ class PostgresEconomicCalendarRepository:
                         description=event.description,
                         news_url=event.news_url,
                         provenance=event.provenance,
-                        first_actual_seen_at=event.actual_observed_at,
+                        first_actual_seen_at=(
+                            event.actual_observed_at if event.actual is not None else None
+                        ),
                     )
                     excluded = statement.excluded
                     model = EconomicCalendarEventModel
@@ -347,9 +500,7 @@ class PostgresEconomicCalendarRepository:
                     }
                     preserve = ["description", "news_url"]
                     if event.provenance is not None:
-                        preserve.extend(
-                            ["currency", "impact", "actual", "forecast", "previous", "revision"]
-                        )
+                        preserve.extend(["currency", "actual", "forecast", "previous", "revision"])
                     for field in preserve:
                         updates[field] = func.coalesce(excluded[field], getattr(model, field))
                     changed = or_(
@@ -357,12 +508,29 @@ class PostgresEconomicCalendarRepository:
                     )
                     if event.provenance is not None:
                         updates["provenance"] = model.provenance.op("||")(excluded.provenance)
-                        updates["first_actual_seen_at"] = func.coalesce(
-                            model.first_actual_seen_at, excluded.first_actual_seen_at
+                        # Match the status/exclusion changes tracked by the cursor trigger.
+                        changed = or_(
+                            changed,
+                            *(
+                                model.provenance[key].astext.is_distinct_from(
+                                    updates["provenance"][key].astext
+                                )
+                                for key in ("status", "excluded_reason")
+                            ),
+                        )
+                        # A historical actual without an observation time must stay unknown.
+                        updates["first_actual_seen_at"] = case(
+                            (
+                                and_(model.actual.is_(None), model.first_actual_seen_at.is_(None)),
+                                excluded.first_actual_seen_at,
+                            ),
+                            else_=model.first_actual_seen_at,
                         )
                     result = await session.execute(
                         statement.on_conflict_do_update(
                             constraint="uq_economic_calendar_events_identity",
+                            # A replayed active snapshot cannot undo a confirmed cancellation.
+                            where=model.provenance["status"].astext.is_distinct_from("cancelled"),
                             set_={
                                 **updates,
                                 "last_seen_at": func.now(),
@@ -376,9 +544,21 @@ class PostgresEconomicCalendarRepository:
                             model.first_seen_at == func.now(), model.last_changed_at == func.now()
                         )
                     )
-                    new, changed_now = result.one()
+                    outcome = result.one_or_none()
+                    if outcome is None:
+                        if (
+                            isinstance(events, CalendarBatch)
+                            and (event.provenance or {}).get("status") != "cancelled"
+                        ):
+                            events.uncertain = True
+                        continue
+                    new, changed_now = outcome
                     inserted += int(new)
                     updated += int(changed_now and not new)
+                if isinstance(events, CalendarBatch) and events.cancelled_ids:
+                    updated += await apply_cancellations(session, events)
+                if coverage is not None and isinstance(events, CalendarBatch):
+                    await _finish_coverage(session, coverage, events)
                 if self._notifications is not None and (inserted or updated):
                     session.add(
                         CalendarDelivery(
@@ -393,8 +573,13 @@ class PostgresEconomicCalendarRepository:
                 "economic_calendar_upsert",
                 inserted_rows=inserted,
                 updated_rows=updated,
-                skipped_count=len(events) - inserted - updated,
-                provider="FINANCE_CALENDAR" if events[0].provenance else "MT5_CALENDAR",
+                skipped_count=len(events)
+                + (len(events.cancelled_ids) if isinstance(events, CalendarBatch) else 0)
+                - inserted
+                - updated,
+                provider="FINANCE_CALENDAR"
+                if isinstance(events, CalendarBatch) or events[0].provenance
+                else "MT5_CALENDAR",
             )
         except SQLAlchemyError as exc:
             _raise_database_failure(
@@ -540,6 +725,7 @@ def _to_economic_calendar_event(row: EconomicCalendarEventModel) -> EconomicCale
         impact=row.impact,
         scheduled_at=row.scheduled_at,
         actual=row.actual,
+        first_actual_seen_at=row.first_actual_seen_at,
         forecast=row.forecast,
         previous=row.previous,
         revision=row.revision,

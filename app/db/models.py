@@ -21,6 +21,18 @@ from sqlalchemy.orm import Mapped, mapped_column
 from app.db.base import Base
 
 
+class CalendarCoverageModel(Base):
+    __tablename__ = "economic_calendar_coverage"
+
+    provider: Mapped[str] = mapped_column(Text, primary_key=True)
+    window_start: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    window_end: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_successful_sync_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_attempt_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    last_attempt_status: Mapped[str] = mapped_column(Text)
+    as_of_cursor: Mapped[int] = mapped_column(BigInteger)
+
+
 class SupportedSymbolModel(Base):
     __tablename__ = "supported_symbols"
     __table_args__ = (
