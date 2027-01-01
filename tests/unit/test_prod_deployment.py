@@ -11,6 +11,12 @@ REVISION = "a" * 40
 IMAGE = "dgminhtam/signapse-mdg@sha256:" + "b" * 64
 
 
+def test_prod_refuses_previous_server(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(prod, "output", lambda *args: "100.74.15.80")
+    with pytest.raises(ValueError, match="Wrong deployment host"):
+        prod.deploy(IMAGE, REVISION)
+
+
 @pytest.mark.parametrize(
     ("first_release", "failure"),
     [(False, None), (False, "backup"), (False, "migration"), (True, None)],
@@ -27,7 +33,7 @@ def test_prod_backup_precedes_migration_and_failures_stop_replacement(
     )
     responses = iter(
         [
-            "100.74.15.80",
+            "100.111.114.62",
             IMAGE,
             json.dumps(
                 [

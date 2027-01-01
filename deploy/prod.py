@@ -111,7 +111,7 @@ def deploy(image: str, revision: str) -> None:
         raise ValueError("Expected immutable MDG image.")
     if not re.fullmatch(r"[a-f0-9]{40}", revision):
         raise ValueError("Expected full source SHA.")
-    if output("tailscale", "ip", "-4") != "100.74.15.80":
+    if output("tailscale", "ip", "-4") != "100.111.114.62":
         raise ValueError("Wrong deployment host.")
     os.environ["MDG_IMAGE"] = image
     release = Path(__file__).resolve().parent
